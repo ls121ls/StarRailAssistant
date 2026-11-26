@@ -9,12 +9,13 @@ from tasks import CosmicStrifeTask as task_module
 from tasks.CosmicStrifeTask import CosmicStrifeTask
 
 
-def _config(mode: int, point_rewards: bool = True) -> TasksConfig:
+def _config(reroll: bool, point_rewards: bool = True) -> TasksConfig:
     return TasksConfig(
         cosmicStrife={
             "enabled": True,
             "currencyWars.enabled": True,
-            "currencyWars.mode": mode,
+            "currencyWars.mode": 0,
+            "currencyWars.reroll.enabled": reroll,
             "currencyWars.pointRewards": point_rewards,
             "currencyWars.runtimes": 1,
             "currencyWars.username": "开拓者",
@@ -64,6 +65,9 @@ def _fake_task_class(captured: dict):
         def set_overclock(self, value):
             pass
 
+        def set_skip_options(self, **kwargs):
+            captured["skip_options"] = kwargs
+
         def run(self):
             return True
 
@@ -76,9 +80,9 @@ def test_both_modes_pass_point_rewards_to_currency_wars(monkeypatch):
     刷开局改用属性赋值而不是构造参数：上游 RerollStart 的构造签名没有这个参数，
     传 kwarg 会在合并上游后直接 TypeError（20261125 报错）。
     """
-    for mode in (0, 2):
+    for reroll in (False, True):
         captured = {}
-        config = _config(mode, point_rewards=True)
+        config = _config(reroll, point_rewards=True)
         operator = SimpleNamespace(settings=SimpleNamespace())
         task = CosmicStrifeTask(operator=operator, config=config)
 
@@ -89,8 +93,15 @@ def test_both_modes_pass_point_rewards_to_currency_wars(monkeypatch):
         monkeypatch.setattr("tasks.currency_wars.RerollStart", fake, raising=False)
 
         assert task.run() is True
-        if mode == 2:
+        # 上游 2.28 起刷开局是独立开关，不再占用 mode
+        assert captured["skip_options"] == {
+            "shop_refresh": False,
+            "apply_strategy": False,
+            "harvest_crystals": False,
+            "equip": False,
+        }, f"reroll={reroll} 未把高级跳过设置传给对局任务"
+        if reroll:
             assert "isPointRewardsEnabled" not in captured, "刷开局不应再向构造参数传该开关"
             assert captured["instance"].isPointRewardsEnabled is True
         else:
-            assert captured.get("isPointRewardsEnabled") is True, f"mode={mode} 未传积分奖励开关"
+            assert captured.get("isPointRewardsEnabled") is True, f"reroll={reroll} 未传积分奖励开关"

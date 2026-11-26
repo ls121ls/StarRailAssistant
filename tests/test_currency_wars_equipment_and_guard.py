@@ -242,6 +242,7 @@ class _ScanStub:
                  operator: _ScanOperator | None = None):
         self.operator = operator or _ScanOperator(name)
         self.strategy_characters = {name: 1} if in_strategy else {}
+        self.skip_equip = False  # 上游高级设置：跳过穿戴装备
 
 
 def _fresh_character(name: str = "银狼LV.999"):

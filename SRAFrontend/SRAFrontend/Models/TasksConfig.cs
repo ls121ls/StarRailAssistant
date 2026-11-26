@@ -192,7 +192,7 @@ public partial class ReceiveRewardsConfig : ObservableObject, IJsonOnDeserialize
     }
 }
 
-public partial class CosmicStrifeConfig : ObservableObject
+public partial class CosmicStrifeConfig : ObservableObject, IJsonOnDeserialized
 {
     [ObservableProperty] [property: JsonPropertyName("enabled")] [property: Description("是否启用旷宇纷争任务")]
     private bool _isEnabled;
@@ -207,7 +207,7 @@ public partial class CosmicStrifeConfig : ObservableObject
 
     [ObservableProperty]
     [property: JsonPropertyName("currencyWars.mode")]
-    [property: Description("货币战争模式，0-标准博弈，1-超频博弈，2-刷开局")]
+    [property: Description("货币战争模式，0-标准博弈，1-超频博弈")]
     private int _currencyWarsMode;
 
     [ObservableProperty]
@@ -240,6 +240,32 @@ public partial class CosmicStrifeConfig : ObservableObject
     [property: Description("货币战争刷开局时的投资策略")]
     private string _currencyWarsRerollInvestStrategies = "";
 
+    [ObservableProperty]
+    [property: JsonPropertyName("currencyWars.reroll.enabled")]
+    [property: Description("货币战争是否刷开局，开启后按刷开局条件重开对局")]
+    private bool _isCurrencyWarsRerollEnabled;
+
+    [ObservableProperty]
+    [property: JsonPropertyName("currencyWars.advanced.skipShopRefresh")]
+    [property: Description("跳过商店刷新：只购买当前商店中的目标角色，不刷新商店、不升级")]
+    private bool _isCurrencyWarsSkipShopRefresh;
+
+    [ObservableProperty]
+    [property: JsonPropertyName("currencyWars.advanced.skipApplyStrategy")]
+    [property: Description("跳过应用攻略：进入对局后不粘贴攻略码")]
+    private bool _isCurrencyWarsSkipApplyStrategy;
+
+    [ObservableProperty]
+    [property: JsonPropertyName("currencyWars.advanced.skipHarvestCrystals")]
+    [property: Description("跳过收集晶矿：不执行水晶收集拖动")]
+    private bool _isCurrencyWarsSkipHarvestCrystals;
+
+    [ObservableProperty]
+    [property: JsonPropertyName("currencyWars.advanced.skipEquip")]
+    [property: Description("跳过穿戴装备：不自动为攻略角色点推荐装备")]
+    private bool _isCurrencyWarsSkipEquip;
+
+    // 以下为本地补充字段：记录「自动带入」的原始值，用于区分手动修改，随攻略刷新时不覆盖手写内容。
     [ObservableProperty]
     [property: JsonPropertyName("currencyWars.reroll.investEnvironmentsAuto")]
     [property: Description("投资环境自动带入的原始值：与当前值一致说明用户没改过，可随攻略刷新")]
@@ -284,6 +310,14 @@ public partial class CosmicStrifeConfig : ObservableObject
     [property: JsonPropertyName("pointRewards.enabled")]
     [property: Description("是否启用积分奖励，启用后当达到周积分上限时跳过此任务")]
     private bool _isPointRewardsEnabled;
+
+    /// <summary>旧版刷开局使用 mode=2，这里迁移为独立开关。</summary>
+    public void OnDeserialized()
+    {
+        if (CurrencyWarsMode != 2) return;
+        CurrencyWarsMode = 0;
+        IsCurrencyWarsRerollEnabled = true;
+    }
 }
 
 public partial class MissionAccomplishedConfig : ObservableObject

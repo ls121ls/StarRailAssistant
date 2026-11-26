@@ -303,6 +303,11 @@ class CurrencyWars(Executable):
         self.recommend_encounter_partners: str = ""  # 攻略推荐的奇遇伙伴（空格分隔，? 软优先）
         self.is_overclock = False  # 超频博弈
         self.is_complex_invest_strategy_selection_enabled = False  # 是否启用复杂投资策略选择逻辑
+        # 高级设置：跳过指定流程
+        self.skip_shop_refresh = False  # 跳过商店刷新
+        self.skip_apply_strategy = False  # 跳过应用攻略
+        self.skip_harvest_crystals = False  # 跳过收集晶矿
+        self.skip_equip = False  # 跳过穿戴装备
 
     def run(self):
         self._start_health_monitor()
@@ -407,6 +412,17 @@ class CurrencyWars(Executable):
 
     def set_overclock(self, overclock: bool):
         self.is_overclock = overclock
+
+    def set_skip_options(self, *,
+                         shop_refresh: bool = False,
+                         apply_strategy: bool = False,
+                         harvest_crystals: bool = False,
+                         equip: bool = False):
+        """高级设置：跳过指定流程"""
+        self.skip_shop_refresh = shop_refresh
+        self.skip_apply_strategy = apply_strategy
+        self.skip_harvest_crystals = harvest_crystals
+        self.skip_equip = equip
 
     def page_locate(self, depth = 0) -> CurrencyWarsPage:
         """
@@ -806,7 +822,7 @@ class CurrencyWars(Executable):
         Returns:
             True-继续执行后续初始化和游戏循环；False-中止进入流程
         """
-        if self.is_continue or not self.strategy_code:
+        if self.skip_apply_strategy or self.is_continue or not self.strategy_code:
             return True
         self.operator.click_img(CWIMG.STRATEGY, after_sleep=1, retry=3)
         self.operator.click_img(CWIMG.HOT_STRATEGIES, after_sleep=0.5)
@@ -1321,14 +1337,14 @@ class CurrencyWars(Executable):
                     if count_stars and not char.is_npc:
                         char.stars = get_stars(merge=3)
                     target_character_list[index] = char
-                    if equip and not char.is_npc and char.name in self.strategy_characters:
-                        # 攻略角色：面板已打开，点「装备推荐」固定坐标（上游 e4b4eae 已删除该模板）
-                        self.operator.click_point(0.77, 0.75, after_sleep=0.5, trace=False)
-                        _, box = self.operator.locate_any([CWIMG.EQUIP, CWIMG.SYNTHESIS], confidence=0.8)
-                        if box:
-                            self.operator.click_box(box, after_sleep=0.5)
-                            char.equip_count += 1
-                    self.operator.click_point(0.3, 0.5, trace=False)  # 点击空白处关闭信息框（与上游 e4b4eae 一致）
+                    if equip and not self.skip_equip and not char.is_npc:
+                        if char.name in self.strategy_characters.keys():
+                            self.operator.click_point(0.77, 0.75, after_sleep=0.5, trace=False)  # 点击装备推荐按钮
+                            _, box = self.operator.locate_any([CWIMG.EQUIP, CWIMG.SYNTHESIS], confidence=0.8)
+                            if box:
+                                self.operator.click_box(box, after_sleep=0.5)
+                                char.equip_count += 1
+                    self.operator.click_point(0.3, 0.5, trace=True)  # 点击空白处关闭信息框
                 else:
                     target_character_list[index] = None  # 未识别到角色
 
@@ -1376,6 +1392,9 @@ class CurrencyWars(Executable):
 
     def harvest_crystals(self):
         # 实现水晶收集逻辑
+        if self.skip_harvest_crystals:
+            logger.debug("已跳过收集晶矿")
+            return
         logger.info("收集水晶")
         if self.operator.type == "Local":
             self.operator.drag_to(0.68, 0.20, 0.82, 0.18, trace=False)
@@ -2209,6 +2228,12 @@ class CurrencyWars(Executable):
         cs = scan_characters_in_store()
         if cs:
             purchase_target_character(cs)
+        if self.skip_shop_refresh:
+            # 高级设置：只购买当前商店角色，不刷新、不升级
+            logger.info("已跳过商店刷新，仅购买当前商店中已有的目标角色")
+            self.operator.click_point(0.5, 0.55, after_sleep=1.5)
+            logger.info("购物流程结束，关闭商店")
+            return
         prev_coins = -1
         coins: int | None = None  # 非 None 时复用上一轮的读数，避免按 F 后再识别一次
         while True:
