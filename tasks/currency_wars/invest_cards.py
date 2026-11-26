@@ -7,16 +7,133 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from loguru import logger
 
+from SRACore.util import strutil
+
 from .shared_constants import (
-    INVEST_CARD_CENTERS, INVEST_CARDS_ROI,
+    INVEST_CARD_CENTERS, INVEST_CARDS_ROI, INVEST_COLUMN_ORDER,
     invest_column_of, investment_risk, least_harmful_invest_column,
     normalize_invest_text, rank_invest_columns,
 )
+
+
+class PriorityMatcher(strutil.StrMatcher):
+    """同一阶段内的多个候选投资策略，命中越靠前的候选优先级越高。
+
+    配置中用 ``|`` 分隔候选，例如 ``A|B|C`` 表示三选一里出现任意一张即可，
+    并且按 A → B → C 的顺序优先选择。攻略推荐的投资策略表（分号分隔、越靠前越优先）
+    也会被转换成这种形式，见 :meth:`RerollStart.apply_strategy_recommendations`。
+    """
+
+    SEPARATOR = re.compile(r"[|｜]")
+    # 卡名末尾的叹号经常被 OCR 漏掉（如「艾丝妲的猛犬！」），匹配时统一去掉
+    TRAILING_PUNCTUATION = "!！?？"
+
+    def __init__(self, value: str):
+        names = (strutil.clean_text(item).rstrip(self.TRAILING_PUNCTUATION)
+                 for item in self.SEPARATOR.split(strutil.normalize_unicode(value)))
+        self.names = [name for name in names if name]
+        super().__init__("|".join(self.names))
+
+    def __bool__(self) -> bool:
+        return bool(self.names)
+
+    def match(self, other: str) -> bool:
+        return self.priority(other) is not None
+
+    def priority(self, other: str) -> int | None:
+        """返回命中的候选下标，未命中返回 None；下标越小优先级越高。"""
+        text = strutil.clean_text(strutil.normalize_unicode(other))
+        for index, name in enumerate(self.names):
+            if name in text:
+                return index
+        return None
+
+
+def build_priority_matcher(names: Iterable[str]) -> PriorityMatcher | None:
+    """把分号/换行分隔的推荐表（已拆成序列）合并成一张候选表。
+
+    每个元素既可以是一张卡，也可以是 ``A|B`` 这样的同阶段候选组；这里统一拆开后再
+    逐张判定危害，避免「一组候选里混了一张清场卡」导致整组被误删。
+    会跳过会清空/替换阵容的策略，并在日志里说明；没有安全候选时返回 None。
+    """
+    safe: list[str] = []
+    for raw in names:
+        for item in PriorityMatcher.SEPARATOR.split(str(raw or "")):
+            name = item.strip().lstrip("?？")
+            if not name:
+                continue
+            if investment_risk(name) == 2:
+                logger.warning(f"投资策略「{name}」会清空/替换阵容，已从候选中剔除")
+                continue
+            if name not in safe:
+                safe.append(name)
+    if not safe:
+        return None
+    matcher = PriorityMatcher("|".join(safe))
+    return matcher if matcher else None
+
+
+def pick_recommended_column(titles: Mapping[int, Sequence[str]],
+                            risk_by_column: Mapping[int, int],
+                            matcher: PriorityMatcher) -> tuple[int, str] | None:
+    """按候选表挑一张推荐卡，返回 (列号, 卡名)；没有命中返回 None。
+
+    命中越靠左的候选优先级越高；会清空/替换阵容的卡直接跳过，
+    即使它的名字出现在推荐表里也不选（推荐表本身已在加载时过滤过一遍）。
+    """
+    best: tuple[int, int, str] | None = None
+    for column in INVEST_COLUMN_ORDER:
+        if risk_by_column.get(column, 0) >= 2:
+            continue
+        for text in titles.get(column, ()):
+            priority = matcher.priority(text)
+            if priority is None:
+                continue
+            if best is None or priority < best[0]:
+                best = (priority, column, text)
+    if best is None:
+        return None
+    return best[1], best[2]
+
+
+def refresh_unmatched_invest_card(operator, refresh_image, titles, risk_by_column,
+                                  width, keep_columns: Iterable[int] = ()) -> bool:
+    """刷新一张没有命中候选的卡，优先刷危害最高的一张。
+
+    每张卡各带一个一次性刷新按钮，刷新后必须重新识别整屏，因此这里只负责
+    「点一次刷新」，是否继续由调用方按次数上限控制。
+
+    :param keep_columns: 不希望刷新的列（例如已经命中候选的那张）
+    :return: True-已点击刷新按钮；False-没有可用刷新按钮
+    """
+    buttons = operator.locate_all(refresh_image)
+    if not buttons:
+        return False
+    keep = set(keep_columns)
+    buttons_by_column = {}
+    for box in buttons:
+        column = invest_column_of(box.center[0], width, INVEST_CARD_CENTERS) if width else None
+        if column is not None:
+            buttons_by_column.setdefault(column, box)
+    available = [column for column in sorted(risk_by_column)
+                 if column in buttons_by_column and column not in keep]
+    if not available:
+        available = [column for column in sorted(buttons_by_column) if column not in keep]
+    if not available:
+        return False
+    target_column = max(available, key=lambda column: (risk_by_column.get(column, 0), -column))
+    button = buttons_by_column.get(target_column)
+    if button is None:
+        button = min(buttons, key=lambda box: abs(
+            box.center[0] / width - INVEST_CARD_CENTERS[target_column][0])) if width else buttons[0]
+    logger.info(f"投资策略未命中攻略推荐，刷新第{target_column + 1}张后重新识别")
+    return bool(operator.click_box(button, after_sleep=1))
 
 
 def _card_text_and_column(box, width, height) -> tuple[str | None, int | None]:

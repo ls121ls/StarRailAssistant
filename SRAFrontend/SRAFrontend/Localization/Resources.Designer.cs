@@ -1151,6 +1151,24 @@ namespace SRAFrontend.Localization {
         }
         
         /// <summary>
+        ///   Looks up a localized string similar to Format: &apos;|&apos; = any of them is fine (leftmost wins); &apos;;&apos; = per-plane requirement; &apos;?&apos; prefix = soft preference (never forces a reroll)..
+        /// </summary>
+        public static string CurrencyWarsInvestStrategyHintPlain {
+            get {
+                return ResourceManager.GetString("CurrencyWarsInvestStrategyHintPlain", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Filled from the guide: a &apos;?&apos; prefix means soft preference (it will be picked and refreshed for, but never blocks the run). Remove the &apos;?&apos; to force that card..
+        /// </summary>
+        public static string CurrencyWarsInvestStrategyHintRecommended {
+            get {
+                return ResourceManager.GetString("CurrencyWarsInvestStrategyHintRecommended", resourceCulture);
+            }
+        }
+        
+        /// <summary>
         ///   Looks up a localized string similar to e.g. 长线利好 ?轮岗.
         /// </summary>
         public static string CurrencyWarsInvestmentEnvPlaceholder {

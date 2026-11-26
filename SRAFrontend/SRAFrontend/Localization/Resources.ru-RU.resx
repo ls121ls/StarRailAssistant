@@ -1444,7 +1444,13 @@
         <value>Инвестиционная стратегия</value>
     </data>
     <data name="CurrencyWarsStrategyExamplePlaceholder" xml:space="preserve">
-        <value>Стратегии первого мира через пробел; затем «;» и стратегии второго (на китайском)</value>
+        <value>Например: 孪生素数|淘金客;买断制 (';' — миры, '|' — кандидаты, '?' в начале — мягкий приоритет; ввод на китайском)</value>
+    </data>
+    <data name="CurrencyWarsInvestStrategyHintPlain" xml:space="preserve">
+        <value>Формат: «|» — подходит любой (левый важнее); «;» — требование по мирам; «?» в начале — мягкий приоритет (без перезапуска).</value>
+    </data>
+    <data name="CurrencyWarsInvestStrategyHintRecommended" xml:space="preserve">
+        <value>Подставлено из гайда: «?» — мягкий приоритет (выбирается и перебрасывается, но не блокирует забег). Уберите «?», чтобы карта стала обязательной.</value>
     </data>
     <data name="ModeLabelText" xml:space="preserve">
         <value>Режим</value>

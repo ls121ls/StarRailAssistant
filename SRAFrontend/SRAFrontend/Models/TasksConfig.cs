@@ -240,6 +240,16 @@ public partial class CosmicStrifeConfig : ObservableObject
     [property: Description("货币战争刷开局时的投资策略")]
     private string _currencyWarsRerollInvestStrategies = "";
 
+    [ObservableProperty]
+    [property: JsonPropertyName("currencyWars.reroll.investEnvironmentsAuto")]
+    [property: Description("投资环境自动带入的原始值：与当前值一致说明用户没改过，可随攻略刷新")]
+    private string _currencyWarsRerollInvestEnvironmentsAuto = "";
+
+    [ObservableProperty]
+    [property: JsonPropertyName("currencyWars.reroll.investStrategiesAuto")]
+    [property: Description("投资策略自动带入的原始值：与当前值一致说明用户没改过，可随攻略刷新")]
+    private string _currencyWarsRerollInvestStrategiesAuto = "";
+
     [ObservableProperty] [property: JsonPropertyName("currencyWars.runtimes")] [property: Description("货币战争刷开局时的运行次数")]
     private int _currencyWarsRuntimes = 1;
 

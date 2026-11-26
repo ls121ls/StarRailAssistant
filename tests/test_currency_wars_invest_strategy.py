@@ -1,13 +1,32 @@
 """货币战争刷开局：投资策略候选表与「攻略推荐带入」的单元测试。"""
 
+from types import SimpleNamespace
+
+from SRACore.util import strutil
+from tasks.currency_wars.CurrencyWars import CurrencyWars
 from tasks.currency_wars.RerollStart import PriorityMatcher, RerollStart
+from tasks.currency_wars import invest_cards
 from tasks.img import CWIMG
+
+
+def test_reroll_start_accepts_point_rewards_flag():
+    """刷开局构造函数必须接受积分奖励开关：CosmicStrifeTask 会传该参数。
+
+    历史 bug：基类加了 isPointRewardsEnabled，子类没同步，刷开局一启动就 TypeError。
+    """
+    operator = SimpleNamespace(settings=SimpleNamespace())
+    task = RerollStart(operator=operator, runtimes=1, isPointRewardsEnabled=True)
+
+    assert task.isPointRewardsEnabled is True
+    assert task.runtimes == 1
 
 
 class _RerollStub:
     """只保留解析逻辑所需属性的最小对象，避免构造完整任务与操作器。"""
 
     _build_strategy_matcher = staticmethod(RerollStart._build_strategy_matcher)
+    _configured_strategy_names = staticmethod(RerollStart._configured_strategy_names)
+    _configured_env_names = staticmethod(RerollStart._configured_env_names)
     recommend_invest_strategies = ()
     wanted_invest_strategies = None
     recommended_strategy_matcher = None
@@ -53,13 +72,13 @@ def test_set_invest_strategy_keeps_stage_mode_and_adds_candidates():
 
 
 def test_apply_strategy_recommendations_when_unconfigured():
-    """未填写投资策略时，沿用攻略推荐的候选表作为阶段1要求。"""
+    """未填写投资策略时，攻略推荐只作为优先候选，不设为开局必选（不强制重开）。"""
     stub = _stub(recommend_invest_strategies=("这么大的钻石", "佩佩驾到"))
 
     assert RerollStart.apply_strategy_recommendations(stub) is True
-    assert len(stub.wanted_invest_strategies) == 1
-    assert stub.wanted_invest_strategies[0].match("佩佩驾到")
-    assert stub.recommended_strategy_matcher is stub.wanted_invest_strategies[0]
+    assert stub.wanted_invest_strategies is None
+    assert stub.recommended_strategy_matcher.match("佩佩驾到") is True
+    assert stub.recommended_strategy_matcher.match("这么大的钻石") is True
 
 
 def test_explicit_invest_strategy_wins_over_recommendations():
@@ -237,3 +256,326 @@ def test_after_opening_satisfied_later_screens_still_refresh():
     assert task.selected_invest_strategies == ["招财狗"]
 
 
+
+
+def test_apply_strategy_recommendations_soft_prefix_is_not_required():
+    """推荐投资策略带 ? 前缀时只做优先挑选，不设为开局必选（不强制重开）。"""
+    stub = _stub(recommend_invest_strategies=("?这么大的钻石", "?佩佩驾到"))
+
+    assert RerollStart.apply_strategy_recommendations(stub) is True
+    assert stub.wanted_invest_strategies is None
+    assert stub.recommended_strategy_matcher.match("佩佩驾到") is True
+    assert stub.recommended_strategy_matcher.match("这么大的钻石") is True
+
+
+def test_set_invest_strategy_soft_prefix_only_sets_preference():
+    """配置里所有候选都带 ? 时整体软优先：只用于三选一优先挑选。"""
+    stub = _stub()
+
+    RerollStart.set_invest_strategy(stub, "?采购专员·彩|?这么大的钻石")
+
+    assert stub.wanted_invest_strategies is None
+    assert stub.recommended_strategy_matcher.match("采购专员彩") is True
+    assert stub.recommended_strategy_matcher.match("这么大的钻石") is True
+
+
+def test_auto_filled_recommendation_is_downgraded_to_soft():
+    """旧版前端会把推荐自动填进配置；与推荐完全一致时按软优先处理。"""
+    stub = _stub(recommend_invest_strategies=("这么大的钻石", "佩佩驾到"))
+    RerollStart.set_invest_strategy(stub, "这么大的钻石|佩佩驾到")
+
+    assert stub.wanted_invest_strategies is not None
+    assert RerollStart.apply_strategy_recommendations(stub, "这么大的钻石|佩佩驾到") is True
+    assert stub.wanted_invest_strategies is None
+    assert stub.recommended_strategy_matcher.match("佩佩驾到") is True
+
+
+def test_manual_strategy_config_is_kept_required():
+    """手动配置与推荐不同时仍按必选处理，不被攻略推荐覆盖。"""
+    stub = _stub(recommend_invest_strategies=("这么大的钻石", "佩佩驾到"))
+    RerollStart.set_invest_strategy(stub, "招财狗")
+
+    assert RerollStart.apply_strategy_recommendations(stub, "招财狗") is False
+    assert [m.value for m in stub.wanted_invest_strategies] == ["招财狗"]
+
+
+def test_set_encounter_partner_splits_required_and_optional():
+    """奇遇伙伴：不带前缀必选、带 ? 软优先。"""
+    task = _bare_task(_FakeOperator([]))
+
+    RerollStart.set_encounter_partner(task, "泡泡狼 ?周天鸽 ?绷带猫")
+
+    assert len(task.wanted_encounter_partners) == 1
+    assert task.wanted_encounter_partners[0].match("泡泡狼") is True
+    assert len(task.optional_encounter_partners) == 2
+    assert task.optional_encounter_partners[0].match("周天鸽") is True
+    assert task.optional_encounter_partners[1].match("绷带猫") is True
+
+
+def test_detect_encounter_partner_matches_optional():
+    """软优先伙伴命中时也应判定为符合，供 handle_game_entered 放行。"""
+    class _PartnerOperator:
+        def ocr(self, **_kwargs):
+            return [((), "本局奇遇", 1.0), ((), "绷带猫", 1.0)]
+
+    task = _bare_task(_PartnerOperator())
+    task.wanted_encounter_partners = []
+    task.optional_encounter_partners = [strutil.RegexMatcher("绷带猫")]
+
+    assert RerollStart._detect_encounter_partner(task) is True
+
+
+def test_apply_strategy_partner_recommendations():
+    """伙伴推荐：未配置时沿用攻略，已显式配置时不覆盖。"""
+    task = _bare_task(_FakeOperator([]))
+    task.wanted_encounter_partners = []
+    task.optional_encounter_partners = []
+    task.recommend_encounter_partners = "?泡泡狼 ?绷带猫"
+
+    assert RerollStart.apply_strategy_partner_recommendations(task) is True
+    assert task.wanted_encounter_partners == []
+    assert len(task.optional_encounter_partners) == 2
+
+    # 前端已显式配置必选伙伴时，攻略推荐不覆盖
+    task.wanted_encounter_partners = [strutil.RegexMatcher("周天鸽")]
+    task.optional_encounter_partners = []
+    assert RerollStart.apply_strategy_partner_recommendations(task) is False
+    assert [m.value for m in task.wanted_encounter_partners] == ["周天鸽"]
+
+
+# ==================== 攻略推荐：投资环境 ====================
+
+class _EnvOperator:
+    """按脚本轮流返回投资环境名称；第一次识别后界面上还有一个刷新按钮。"""
+
+    def __init__(self, script: list[list[str]]):
+        self.script = script
+        self.calls = 0
+        self.points: list[tuple[float, float]] = []
+        self.refreshed = 0
+        self.window_context = type("_Ctx", (), {"width": 1920, "height": 1080})()
+
+    def ocr(self, **_kwargs):
+        names = self.script[min(self.calls, len(self.script) - 1)]
+        self.calls += 1
+        return [((), name, 1.0) for name in names]
+
+    def locate(self, image):
+        if image == CWIMG.INVEST_ENV_REFRESH and self.calls == 1:
+            return object()
+        return None
+
+    def click_box(self, _box, **_kwargs):
+        self.refreshed += 1
+        return True
+
+    def click_point(self, x, y, **_kwargs):
+        self.points.append((x, y))
+        return True
+
+    def click_img(self, _image, **_kwargs):
+        return True
+
+
+def _bare_currency_wars(operator, **attributes):
+    task = CurrencyWars.__new__(CurrencyWars)
+    task.operator = operator
+    task.recommend_environments = ()
+    task.recommended_strategy_matcher = None
+    task.wanted_invest_env = None
+    task.optional_invest_env = None
+    task.selected_invest_environments = []
+    task.selected_invest_strategies = []
+    task._detected_env_names = []
+    task._selected_invest_card_title = None
+    for key, value in attributes.items():
+        setattr(task, key, value)
+    return task
+
+
+def test_recommended_environment_is_refreshed_and_clicked():
+    """标准模式：推荐环境不在初始三选一时刷新一次，出现后点对应位置。"""
+    operator = _EnvOperator([
+        ["彩虹时代", "长线利好", "联席决策"],
+        ["彩虹时代", "仙舟概念股", "联席决策"],
+    ])
+    task = _bare_currency_wars(operator, recommend_environments=("?仙舟概念股",))
+
+    assert task._try_select_recommended_environment() is True
+
+    assert operator.refreshed == 1
+    assert operator.points == [(0.5, CurrencyWars.INVEST_ENV_CLICK_Y)]
+    assert task.selected_invest_environments == ["仙舟概念股"]
+
+
+def test_environment_falls_back_when_recommendation_never_appears():
+    """推荐环境两次都没出现时不阻塞流程，交给收藏/中间环境兜底。"""
+    operator = _EnvOperator([["彩虹时代", "长线利好", "联席决策"]])
+    task = _bare_currency_wars(operator, recommend_environments=("?仙舟概念股",))
+
+    assert task._try_select_recommended_environment() is False
+    assert operator.points == []
+
+
+def test_apply_strategy_env_recommendations():
+    """未配置投资环境时沿用攻略推荐（? 软优先）；已配置时不覆盖。"""
+    stub = _RerollStub()
+    stub.set_invest_env = RerollStart.set_invest_env.__get__(stub)
+    stub.recommend_environments = ("?仙舟概念股", "?联席决策")
+    stub.wanted_invest_env = []
+    stub.optional_invest_env = []
+
+    assert RerollStart.apply_strategy_env_recommendations(stub) is True
+    assert stub.wanted_invest_env == []
+    assert [m.value for m in stub.optional_invest_env] == ["仙舟概念股", "联席决策"]
+
+    stub.wanted_invest_env = [strutil.RegexMatcher("彩虹时代")]
+    stub.optional_invest_env = []
+    stub._raw_invest_env = "彩虹时代"  # 手写配置，与攻略推荐不一致
+    assert RerollStart.apply_strategy_env_recommendations(stub) is False
+    assert [m.value for m in stub.wanted_invest_env] == ["彩虹时代"]
+
+
+def test_auto_filled_environment_is_downgraded_to_soft():
+    """旧版本按攻略自动带入、却没写 ? 的环境配置，读回来不能当成必选（否则每局都在等同一个环境）。"""
+    stub = _RerollStub()
+    stub.set_invest_env = RerollStart.set_invest_env.__get__(stub)
+    stub._raw_invest_env = ""
+    stub.recommend_environments = ("?仙舟概念股", "?联席决策")
+    stub.set_invest_env("仙舟概念股 联席决策")  # 旧版本前端带入的格式：没有 ? 前缀
+    assert [m.value for m in stub.wanted_invest_env] == ["仙舟概念股", "联席决策"]
+
+    assert RerollStart.apply_strategy_env_recommendations(stub) is True
+    assert stub.wanted_invest_env == []
+    assert [m.value for m in stub.optional_invest_env] == ["仙舟概念股", "联席决策"]
+
+
+def test_manual_environment_stays_required():
+    """手写的、与攻略推荐不一致的环境配置仍按必选处理。"""
+    stub = _RerollStub()
+    stub.set_invest_env = RerollStart.set_invest_env.__get__(stub)
+    stub._raw_invest_env = ""
+    stub.recommend_environments = ("?仙舟概念股", "?联席决策")
+    stub.set_invest_env("彩虹时代")
+
+    assert RerollStart.apply_strategy_env_recommendations(stub) is False
+    assert [m.value for m in stub.wanted_invest_env] == ["彩虹时代"]
+
+
+def test_optional_env_miss_does_not_reroll():
+    """? 软优先的环境没刷到时不能重开：只有必选环境才拦开局。"""
+    task = _bare_task(_FakeOperator([]))
+    task.reroll = False
+    task.wanted_invest_env = []
+    task.optional_invest_env = [strutil.RegexMatcher("仙舟概念股")]
+    task.wanted_encounter_partners = []
+    task.optional_encounter_partners = []
+    task.invest_env_satisfied = False
+    task.encounter_partner_satisfied = False
+
+    aborted: list[bool] = []
+    original_abort = RerollStart.abort_and_return
+    RerollStart.abort_and_return = lambda _self: aborted.append(True)
+    try:
+        assert RerollStart.handle_game_entered(task) is True
+    finally:
+        RerollStart.abort_and_return = original_abort
+
+    assert aborted == []
+    assert task.opening_satisfied is True
+
+
+# ==================== 攻略推荐：投资策略三选一 ====================
+
+def test_pick_recommended_column_prefers_leftmost_candidate():
+    titles = {0: ["招财狗"], 1: ["固定理财+"], 2: ["群攻星徽"]}
+    risk = {0: 0, 1: 0, 2: 0}
+    matcher = PriorityMatcher("群攻星徽|固定理财+")
+
+    assert invest_cards.pick_recommended_column(titles, risk, matcher) == (2, "群攻星徽")
+
+
+def test_pick_recommended_column_skips_field_replacing_card():
+    titles = {0: ["大裁员"], 1: ["群攻星徽"]}
+    risk = {0: 2, 1: 0}
+    matcher = PriorityMatcher("大裁员|群攻星徽")
+
+    assert invest_cards.pick_recommended_column(titles, risk, matcher) == (1, "群攻星徽")
+
+
+def test_build_priority_matcher_keeps_safe_card_from_mixed_group():
+    """同阶段候选里混了清场卡时只剔除那张，不整组丢弃。"""
+    matcher = invest_cards.build_priority_matcher(["大裁员|群攻星徽"])
+
+    assert matcher is not None
+    assert matcher.names == ["群攻星徽"]
+
+
+def test_recommended_invest_card_is_selected_first():
+    """标准模式：三张卡里有推荐卡时直接选它，不再走「收藏卡/中间卡」。"""
+    operator = _FakeOperator([])
+    task = _bare_currency_wars(
+        operator, recommended_strategy_matcher=PriorityMatcher("群攻星徽|固定理财+"))
+    boxes = {0: _OcrItem("招财狗"), 1: _OcrItem("固定理财+"), 2: _OcrItem("环保大使")}
+    task._read_invest_cards = lambda: (
+        {0: ["招财狗"], 1: ["固定理财+"], 2: ["环保大使"]}, boxes, {0: 0, 1: 0, 2: 0})
+
+    assert task._try_select_recommended_invest_card() is True
+    assert operator.clicked_cards == ["固定理财+"]
+    assert task.selected_invest_strategies == ["固定理财+"]
+
+
+class _RefreshBox:
+    def __init__(self, x):
+        self.center = (x, 300)
+        self.source = _ScriptedOperator.REFRESH_MARK
+
+
+class _RefreshOperator(_FakeOperator):
+    """三张卡各带一个刷新按钮，便于验证「没命中就刷新」的循环。"""
+
+    def __init__(self, texts: list[str]):
+        super().__init__(texts)
+        self.window_context = type("_Ctx", (), {"width": 1920, "height": 1080})()
+
+    def locate_all(self, _image):
+        return [_RefreshBox(518), _RefreshBox(960), _RefreshBox(1401)]
+
+
+def test_recommended_invest_card_refreshes_until_found():
+    operator = _RefreshOperator([])
+    task = _bare_currency_wars(
+        operator, recommended_strategy_matcher=PriorityMatcher("群攻星徽"))
+    rounds = [
+        ({0: ["招财狗"], 1: ["环保大使"], 2: ["专家招募"]}, {}, {0: 0, 1: 0, 2: 0}),
+        ({0: ["招财狗"], 1: ["群攻星徽"], 2: ["专家招募"]},
+         {1: _OcrItem("群攻星徽")}, {0: 0, 1: 0, 2: 0}),
+    ]
+    calls = {"count": 0}
+
+    def read_cards():
+        index = min(calls["count"], len(rounds) - 1)
+        calls["count"] += 1
+        return rounds[index]
+
+    task._read_invest_cards = read_cards
+
+    assert task._try_select_recommended_invest_card() is True
+    assert operator.refreshed == 1
+    assert operator.clicked_cards[-1] == "群攻星徽"
+
+
+def test_load_strategy_reads_recommendations():
+    """加载真实攻略文件：环境和投资策略推荐都要被读出来备用。"""
+    operator = type("_Op", (), {
+        "settings": type("_Settings", (), {})(),
+        "window_context": type("_Ctx", (), {"width": 1920, "height": 1080})(),
+    })()
+    task = RerollStart(operator, 1)
+    try:
+        task.load_strategy("成就S2仙舟舰队6")
+        assert task.recommend_environments == ("?仙舟概念股", "?仙舟邀请", "?联席决策")
+        assert task.recommended_strategy_matcher is not None
+        assert task.recommended_strategy_matcher.match("仙舟舰队星徽套组") is True
+    finally:
+        task.unload_strategy()

@@ -1444,7 +1444,13 @@ Please choose another folder.</value>
         <value>Investment strategies</value>
     </data>
     <data name="CurrencyWarsStrategyExamplePlaceholder" xml:space="preserve">
-        <value>Plane 1 strategy 1, Plane 1 strategy 2; Plane 2 strategy 1, Plane 2 strategy 2</value>
+        <value>e.g. 孪生素数|淘金客;买断制 (';' separates planes, '|' separates candidates, '?' prefix = soft preference)</value>
+    </data>
+    <data name="CurrencyWarsInvestStrategyHintPlain" xml:space="preserve">
+        <value>Format: '|' = any of them is fine (leftmost wins); ';' = per-plane requirement; '?' prefix = soft preference (never forces a reroll).</value>
+    </data>
+    <data name="CurrencyWarsInvestStrategyHintRecommended" xml:space="preserve">
+        <value>Filled from the guide: a '?' prefix means soft preference (it will be picked and refreshed for, but never blocks the run). Remove the '?' to force that card.</value>
     </data>
     <data name="ModeLabelText" xml:space="preserve">
         <value>Mode</value>

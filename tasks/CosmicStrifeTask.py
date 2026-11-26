@@ -46,7 +46,10 @@ class CosmicStrifeTask(BaseTask):
             self.notify = False  # 刷开局时关闭任务通知
             logger.info("执行任务：旷宇纷争-货币战争 刷开局")
             from tasks.currency_wars import RerollStart
+            # 构造参数保持与上游一致（上游 RerollStart 不接受 isPointRewardsEnabled），
+            # 积分奖励开关用属性赋值传入，避免合并上游时再次出现 TypeError。
             rs_task = RerollStart(operator=self.operator, runtimes=runtimes)
+            rs_task.isPointRewardsEnabled = self.config.CosmicStrife.isCurrencyWarsPointRewardsEnabled
             # 刷开局难度选择：和标准模式使用同一个难度配置项
             rs_task.set_difficulty(difficulty)
             rs_task.load_strategy(strategy)
@@ -55,8 +58,12 @@ class CosmicStrifeTask(BaseTask):
             rs_task.set_boss_affix(self.config.CosmicStrife.currencyWarsRerollBossAffixes)
             rs_task.set_invest_env(self.config.CosmicStrife.currencyWarsRerollInvestEnvironments)
             rs_task.set_invest_strategy(self.config.CosmicStrife.currencyWarsRerollInvestStrategies)
-            # 未单独配置投资策略时，沿用所选攻略推荐的投资策略（按优先级三选一，都没有就刷新）
-            rs_task.apply_strategy_recommendations()
+            # 未单独配置投资环境/投资策略时，沿用所选攻略的推荐（环境全文带 ? => 软优先）
+            rs_task.apply_strategy_env_recommendations()
+            rs_task.apply_strategy_recommendations(
+                self.config.CosmicStrife.currencyWarsRerollInvestStrategies)
+            # 未单独配置奇遇伙伴时，沿用所选攻略推荐的伙伴（空格分隔，? 软优先）
+            rs_task.apply_strategy_partner_recommendations()
             if not rs_task.run():
                 logger.error("旷宇纷争-货币战争刷开局任务失败")
                 return False

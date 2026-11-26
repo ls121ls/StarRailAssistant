@@ -1440,7 +1440,13 @@
         <value>投资策略</value>
     </data>
     <data name="CurrencyWarsStrategyExamplePlaceholder" xml:space="preserve">
-        <value>第一位面策略1 第一位面策略2；第二位面策略1 第二位面策略2</value>
+        <value>例如：孪生素数|淘金客;买断制（; 分隔阶段，| 分隔同阶段候选，? 前缀＝软优先）</value>
+    </data>
+    <data name="CurrencyWarsInvestStrategyHintPlain" xml:space="preserve">
+        <value>格式：| 分隔＝任一命中即可（越靠左越优先）；; 分隔＝按阶段依次指定；? 前缀＝软优先（不强制重开）。</value>
+    </data>
+    <data name="CurrencyWarsInvestStrategyHintRecommended" xml:space="preserve">
+        <value>已按攻略带入推荐值：? 前缀＝软优先（会优先挑、没命中就刷新，但不会为等卡重开）；想强制拿某张卡就去掉它的 ?。</value>
     </data>
     <data name="ModeLabelText" xml:space="preserve">
         <value>模式</value>

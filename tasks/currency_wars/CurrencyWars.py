@@ -4,24 +4,25 @@ import re
 import threading
 import time
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 from loguru import logger
 
 from SRACore.operators.model import Box
 from SRACore.task import Executable
+from SRACore.util import strutil
 from SRACore.util.errors import ErrorCode, SRAError
 from tasks.currency_wars.characters import Character, Characters, Positioning
 from tasks.currency_wars.shared_constants import (
-    EQUIPMENT_ROUNDS,
     INVEST_CARD_CENTERS as INVEST_CENTERS,
     INVEST_CARDS_ROI as INVEST_ROI,
     INVEST_STRATEGY_REFRESH_TIMES as INVEST_REFRESH_TIMES,
     invest_column_of, least_harmful_invest_column,
 )
 from tasks.currency_wars.invest_cards import (
-    read_invest_cards, refresh_blocked_invest_card, select_invest_column,
+    PriorityMatcher, build_priority_matcher, pick_recommended_column,
+    read_invest_cards, refresh_blocked_invest_card, refresh_unmatched_invest_card,
+    select_invest_column,
 )
 from tasks.img import CWIMG, IMG, DUIMG
 
@@ -40,9 +41,6 @@ class CurrencyWarsPage(enum.IntEnum):
     UNKNOWN = -1
 
 
-# 装备节点（EQUIPMENT_ROUNDS）与 cw_plus 共用 shared_constants 中的同一份定义
-# 每个角色最多穿戴3件装备
-MAX_EQUIPMENT_PER_CHARACTER = 3
 # 启动时若游戏正处于战斗中，等待战斗结束的最长时间（秒）
 BATTLE_WAIT_TIMEOUT = 600
 # 「第三位面最后一个关卡」的备战阶段：进入该关卡前直接停止任务，并邮件汇报本局投资情况
@@ -166,6 +164,24 @@ def _split_population_digits(text: str) -> tuple[int | None, int | None]:
     return None, None
 
 
+def _parse_recommendations(value: object, separator: str) -> tuple[str, ...]:
+    """把攻略里的推荐字段（字符串或数组）拆成名称元组。
+
+    字符串按给定分隔符拆分，数组逐项读取；统一去掉空白并去重，
+    保留名称前的 ``?``（由调用方决定是否视为软优先）。
+    """
+    if isinstance(value, (list, tuple)):
+        raw_items = [str(item) for item in value]
+    else:
+        raw_items = re.split(separator, str(value or ""))
+    names: list[str] = []
+    for item in raw_items:
+        name = re.sub(r"\s+", "", str(item))
+        if name and name not in names:
+            names.append(name)
+    return tuple(names)
+
+
 class CurrencyWars(Executable):
     # 投资策略三选一的卡片坐标、刷新次数与「会清场/换人」的名单都和 cw_plus 共用 shared_constants，
     # 避免两个实现在资料刷新后各自维护一份而悄悄不同步。
@@ -173,10 +189,28 @@ class CurrencyWars(Executable):
     INVEST_CARDS_ROI = INVEST_ROI
     INVEST_STRATEGY_REFRESH_TIMES = INVEST_REFRESH_TIMES
 
+    # 投资环境名称的 OCR 区域（基于 1920x1080 截图坐标: 235,360-1700,410）
+    INVEST_ENV_OCR_FROM_X = 0.122
+    INVEST_ENV_OCR_FROM_Y = 0.333
+    INVEST_ENV_OCR_TO_X = 0.885
+    INVEST_ENV_OCR_TO_Y = 0.380
+    # 三个投资环境等分屏幕宽度，点第 i 个的横坐标是 0.25 * (i + 1)
+    INVEST_ENV_CLICK_Y = 0.27
+
     # FOLD（无）状态下需要连续识别到多少次才认定为真的回到备战界面。
     # 战斗结束后画面还在过渡时，偶尔只有「收起」图标能被匹配到，单次命中就终止
     # 会抢跑跳过刚弹出的遭遇节点/补给阶段界面。
     FOLD_CONFIRM_TIMES = 5
+
+    # 关卡状态识别单次等待上限。战斗结束（尤其是小队生命值归零）后，游戏会先播一段
+    # 对局评价动画再显示「挑战失败」和「下一步」，15 秒内识别不到就会误判超时。
+    STAGE_STATE_TIMEOUT = 40
+    # 「挑战失败」界面用 OCR 兜底的位置（1920x1080 下约 538,151 - 1382,410，
+    # 覆盖「挑战失败 / 小队生命值 0 / 对局评价」三行文字）
+    DEFEAT_OCR_FROM_X = 0.28
+    DEFEAT_OCR_FROM_Y = 0.14
+    DEFEAT_OCR_TO_X = 0.72
+    DEFEAT_OCR_TO_Y = 0.38
 
     def __init__(self, operator, runtimes, isPointRewardsEnabled: bool = False):
         super().__init__(operator)
@@ -204,6 +238,8 @@ class CurrencyWars(Executable):
         self.selected_invest_environments: list[str] = []  # 本局选过的投资环境
         self.selected_invest_strategies: list[str] = []  # 本局选过的投资策略
         self.invest_strategy_misses = 0  # 未命中候选、按收藏卡/中间卡兜底的次数
+        self._detected_env_names: list[str] = []  # 最近一次识别到的投资环境名称（与下标对应）
+        self._selected_invest_card_title: str | None = None  # 最近一次选中的投资策略卡名
         # ---- 无人值守监控（异常 / 长时间等待 / 同一关卡过久 / 单局过久 都会发邮件）----
         self._watchdog_stop = threading.Event()
         self._watchdog_thread: threading.Thread | None = None
@@ -262,6 +298,9 @@ class CurrencyWars(Executable):
         self.strategy_code = ""  # 当前使用的攻略代码
         self.strategy_special_events: dict[str, str] = dict()  # 攻略中的特殊事件处理
         self.recommend_invest_strategies: tuple[str, ...] = ()  # 攻略推荐的投资策略（分号分隔，越靠前越优先）
+        self.recommend_environments: tuple[str, ...] = ()  # 攻略推荐的投资环境（? 前缀=软优先）
+        self.recommended_strategy_matcher: PriorityMatcher | None = None  # 推荐投资策略的候选表（三选一时优先）
+        self.recommend_encounter_partners: str = ""  # 攻略推荐的奇遇伙伴（空格分隔，? 软优先）
         self.is_overclock = False  # 超频博弈
         self.is_complex_invest_strategy_selection_enabled = False  # 是否启用复杂投资策略选择逻辑
 
@@ -695,14 +734,70 @@ class CurrencyWars(Executable):
     def handle_invest_environment(self) -> None:
         """处理投资环境界面
 
-        标准模式下，简单地选择中间的投资环境或选择尚未收集的投资环境，点击确定即可。
+        优先挑推荐的环境（显式配置优先，其次攻略推荐）：识别到就点它，
+        没有就刷新一次，仍未出现再退回收藏/中间环境。没有推荐时保持原有行为。
         """
+        if not self._try_select_recommended_environment():
+            self._select_default_invest_environment()
+
+    def _select_default_invest_environment(self) -> None:
+        """没有可用推荐时的兜底：沿用收藏环境，否则点中间的环境。"""
         if not self.operator.click_img(CWIMG.COLLECTION):
             self.operator.click_point(0.5, 0.5, tag="选择中间的投资环境")
         self.operator.click_img(IMG.ENSURE2, after_sleep=1)
         if self.operator.locate(CWIMG.INVEST_ENVIRONMENT):
             self.operator.click_point(0.5, 0.5, after_sleep=1)
             self.operator.click_img(IMG.ENSURE2, after_sleep=1)
+
+    def _read_invest_environment_names(self) -> list[str]:
+        """OCR 当前三个投资环境的名称，失败时返回空列表。"""
+        raw_results = self.operator.ocr(
+            from_x=self.INVEST_ENV_OCR_FROM_X,
+            from_y=self.INVEST_ENV_OCR_FROM_Y,
+            to_x=self.INVEST_ENV_OCR_TO_X,
+            to_y=self.INVEST_ENV_OCR_TO_Y,
+        )
+        if not raw_results:
+            logger.warning("投资环境OCR识别失败：无识别结果")
+            return []
+        names = [strutil.clean_text(str(item[1])) for item in raw_results]
+        names = [name for name in names if name]
+        logger.info(f"识别到投资环境：{names}")
+        self._detected_env_names = names
+        return names
+
+    def _environment_matchers(self) -> list[strutil.StrMatcher]:
+        """投资环境的候选匹配器：显式配置优先，其次攻略推荐。"""
+        explicit = (list(getattr(self, "wanted_invest_env", None) or [])
+                    + list(getattr(self, "optional_invest_env", None) or []))
+        if explicit:
+            return explicit
+        return [strutil.ContainsMatcher(name.lstrip("?？"))
+                for name in self.recommend_environments if name.lstrip("?？")]
+
+    def _try_select_recommended_environment(self) -> bool:
+        """按推荐挑投资环境；选中并确认返回 True，否则 False（交给兜底逻辑）。"""
+        matchers = self._environment_matchers()
+        if not matchers:
+            return False
+        for attempt in range(2):
+            names = self._read_invest_environment_names()
+            for index, name in enumerate(names):
+                if any(matcher.match(name) for matcher in matchers):
+                    logger.info(f"投资环境按推荐选择：{name}")
+                    self.operator.click_point(0.25 * (index + 1), self.INVEST_ENV_CLICK_Y,
+                                              tag="投资环境", trace=True)
+                    self.operator.click_img(IMG.ENSURE2, after_sleep=1, retry=3)
+                    self._record_invest_environment(name)
+                    return True
+            refresh_box = self.operator.locate(CWIMG.INVEST_ENV_REFRESH)
+            if attempt == 0 and refresh_box is not None:
+                logger.info("投资环境未命中推荐，刷新后重新识别...")
+                self.operator.click_box(refresh_box, after_sleep=1)
+                continue
+            break
+        logger.info("未刷到推荐的投资环境，改用收藏/中间环境")
+        return False
 
     def handle_game_entered(self) -> bool:  # NOQA
         """进入游戏的后续处理逻辑（如有）。默认实现为无操作，子类可重写此方法以添加额外逻辑。
@@ -821,16 +916,12 @@ class CurrencyWars(Executable):
             current_round = self._read_preparation_round()
             if current_round is not None:
                 self._note_round(current_round)
-                is_equipment_round = current_round in EQUIPMENT_ROUNDS
-            else:
-                # 备战关卡未识别时按战斗间隔兜底，避免整局不检查装备
-                logger.debug(f"备战关卡未识别（第{run_times}轮），按战斗间隔兜底检查装备")
-                is_equipment_round = run_times % 2 == 0
-            if is_equipment_round:  # 装备只在每个位面的第4个节点和最后一个节点处理
+            # 与上游一致：每 2 轮全量刷新一次前台角色，顺便穿戴/合成装备。
+            # 本地曾改成只在固定节点开装备面板，实战里装备数量明显少于上游，
+            # 队伍强度不够会在第 3 位面战败，因此这里保持上游的刷新节奏。
+            if run_times % 2 == 0:
                 self.refresh_character()
                 self.sort_all_areas_by_priority()  # 优先级排序
-            elif run_times % 2 == 0:  # 每2轮更新一次前台角色信息，不打开装备面板
-                self.refresh_character(equip=False)
 
             # 装备、商店都已处理完，下一轮就是要打的关卡：第三位面最终关卡前停止任务并通知
             if current_round is not None and self._should_stop_before_final_stage(current_round):
@@ -1081,17 +1172,16 @@ class CurrencyWars(Executable):
     def refresh_character(self, equip: bool = True):
         """ 刷新角色信息，确保备战席中未放置的角色状态正确。
 
-        扫描骨架与上游 v2.25.2 保持一致（前台扫描 -> 后台槽位识别含矩形去重 -> 后台扫描），
-        OCR 统一走 _merge_ocr_lines 逐行拼接；在此基础上把「穿戴」从扫描里剥离：
-        完整扫描后只按缓存给可装备的出场角色穿戴/合成，不再为装备重扫一遍所有槽位。
+        扫描骨架与上游一致（前台扫描 -> 后台槽位识别含矩形去重 -> 后台扫描），
+        穿戴仍然发生在扫描每个槽位、角色面板已经打开的时候：点击槽位 -> 识别到角色 ->
+        点「装备推荐」固定坐标 -> 点装备/合成 -> 关闭面板。离开扫描流程后单独重开面板
+        再找角色名并不可靠（20261125 复盘：4 轮装备全为 0 件），这里不再走那条路径。
         """
-        self.get_on_field_area(True)
+        self.get_on_field_area(True, equip=equip)
         self.operator.sleep(0.3)
         self._sync_off_field_area()
-        self.get_off_field_area(True)
+        self.get_off_field_area(True, equip=equip)
         self.operator.sleep(0.3)
-        if equip:
-            self.equip_cached_characters(sync_layout=False)
         field_characters = self.on_field_character + self.off_field_character
         for c in self.in_hand_character:
             if c is not None and c not in field_characters:
@@ -1100,8 +1190,8 @@ class CurrencyWars(Executable):
     def _sync_off_field_area(self):
         """只识别后台槽位坐标，不点击任何槽位。
 
-        矩形去重沿用上游 v2.25.2 的实现（中心距离小于 100 视为同一个位置）：
-        定点穿戴按缓存下标点槽位，重复坐标会让它点到同一位置或越界。
+        矩形去重沿用上游 v2.25.2 的实现（中心距离小于 100 视为同一个位置），
+        避免重复坐标让后台扫描点到同一位置。
         """
         boxes = self.operator.rectangle_detect(120, 150, 130, 150,
                                                from_x=0.1, from_y=0.52, to_x=0.86, to_y=0.7,
@@ -1123,107 +1213,6 @@ class CurrencyWars(Executable):
             )
         logger.info(f"当前后台共有 {len(self.off_field_area)} 个位置")
 
-    def equip_cached_characters(self, *, sync_layout: bool = True) -> int:
-        """按缓存的出场角色穿戴/合成装备。
-
-        只点击缓存中已确认身份、属于攻略且仍可装备的角色位置，按攻略优先级
-        排序后逐个处理；不依次点击所有槽位，也不点击空位。
-        """
-        # 缺少「装备推荐」模板时整轮跳过：locate 对缺失模板与未命中同样返回 None，
-        # 继续执行会把每个角色都判成「缓存已过期」并从阵容缓存里抹掉，
-        # 随后 place_character 误以为前台有空位，用备战席角色把攻略角色顶下场。
-        if not Path(CWIMG.EQUIPMENT_RECOMMEND).exists():
-            if not getattr(self, "_equipment_template_missing_warned", False):
-                logger.warning(f"缺少装备推荐模板 {CWIMG.EQUIPMENT_RECOMMEND}，跳过装备轮")
-                self._equipment_template_missing_warned = True
-            return 0
-        if sync_layout:
-            self._sync_off_field_area()
-        targets: list[tuple[str, int, Character, tuple[float, float]]] = []
-        for area_name, characters, areas in (
-                ("前台", self.on_field_character, self.on_field_area),
-                ("后台", self.off_field_character, self.off_field_area),
-        ):
-            for index, character in enumerate(characters):
-                if index >= len(areas):
-                    break
-                if self._can_equip(character):
-                    targets.append((area_name, index, character, areas[index]))
-        # 攻略优先级高的角色先穿，避免低优先级角色占用装备
-        targets.sort(key=lambda item: item[2].priority if item[2].priority is not None else -1,
-                     reverse=True)
-        logger.info(f"装备轮：缓存中可装备角色 {len(targets)} 个："
-                    f"{'、'.join(c.name for _, _, c, _ in targets) or '无'}")
-        equipped = 0
-        for area_name, index, character, point in targets:
-            if self._equip_cached_character(area_name, index, character, point):
-                equipped += 1
-            self.operator.sleep(0.3)
-        logger.info(f"装备轮完成：成功穿戴/合成 {equipped} 件")
-        return equipped
-
-    def _can_equip(self, character: Character | None) -> bool:
-        """缓存中的角色是否还需要并且允许穿戴装备。"""
-        if character is None or character.is_npc or character.is_locked:
-            return False
-        if character.name not in self.strategy_characters:
-            return False  # 不给不在攻略中的角色穿戴装备
-        return character.equip_count < MAX_EQUIPMENT_PER_CHARACTER
-
-    def _equip_cached_character(self, area_name: str, index: int,
-                                character: Character, point: tuple[float, float]) -> bool:
-        """点击缓存角色所在槽位，核实面板身份后执行一次穿戴/合成。"""
-        self.operator.click_point(*point, after_sleep=0.5, trace=False)
-        try:
-            recommend = self.operator.locate(CWIMG.EQUIPMENT_RECOMMEND)
-            if not recommend:
-                # 面板可能尚未弹出，短暂重试后再判定缓存失效
-                self.operator.sleep(0.4)
-                recommend = self.operator.locate(CWIMG.EQUIPMENT_RECOMMEND)
-            if not recommend:
-                # 槽位已不是缓存中的角色或面板尚未弹出：只跳过本次装备，保留阵容缓存，
-                # 等下一轮 refresh_character 全量重扫校正。清空缓存会让 place_character
-                # 误判空位，把场上角色换掉。
-                logger.info(f"{area_name}[{index}] 未打开 {character.name} 的角色面板，跳过装备")
-                return False
-            panel_character = self._read_panel_character()
-            if panel_character is not None and panel_character.name != character.name:
-                logger.warning(f"{area_name}[{index}] 缓存角色 {character.name} 与实际 "
-                               f"{panel_character.name} 不符，跳过装备并更新缓存")
-                self._set_cached_character(area_name, index, panel_character)
-                return False
-            self.operator.click_box(recommend, after_sleep=1)
-            _, box = self.operator.locate_any([CWIMG.EQUIP, CWIMG.SYNTHESIS], confidence=0.8)
-            if not box:
-                logger.info(f"{area_name}[{index}] {character.name} 暂无可穿戴或可合成装备")
-                return False
-            if not self.operator.click_box(box, after_sleep=0.5):
-                logger.warning(f"{area_name}[{index}] {character.name} 穿戴/合成点击失败")
-                return False
-            character.equip_count += 1
-            logger.info(f"{area_name}[{index}] {character.name} 已穿戴/合成 1 件装备"
-                        f"（{character.equip_count}/{MAX_EQUIPMENT_PER_CHARACTER}）")
-            return True
-        finally:
-            self.operator.click_point(0.5, 0.5, trace=False)  # 关闭角色面板
-
-    def _read_panel_character(self) -> Character | None:
-        """读取当前角色面板中的角色，只用于复核缓存身份。"""
-        rows = self.operator.ocr(from_x=0.775, from_y=0.175, to_x=0.880, to_y=0.2315)
-        if not rows:
-            # 狸猫/佩佩等角色名称可能显示在另一个位置
-            rows = self.operator.ocr(from_x=0.775, from_y=0.445, to_x=0.880, to_y=0.486)
-        if not rows:
-            return None
-        name = "".join(str(row[1]) for row in rows)
-        return Characters.get_character(name)
-
-    def _set_cached_character(self, area_name: str, index: int, character: Character | None):
-        """更新前后台缓存中的槽位内容，供后续装备判断和扫描使用。"""
-        target = self.on_field_character if area_name == "前台" else self.off_field_character
-        if 0 <= index < len(target):
-            target[index] = character
-
     def get_coins(self) -> int | None:
         """读取当前金币数量；识别失败返回 None，避免把「读不到」当成 0 金币。"""
         for _ in range(2):
@@ -1241,6 +1230,7 @@ class CurrencyWars(Executable):
                                areas,
                                target_character_list,
                                force=False,
+                               equip=False,
                                count_stars=False,
                                use_backup_ocr=False):
         """
@@ -1248,6 +1238,7 @@ class CurrencyWars(Executable):
         :param areas: 区域坐标列表（如 off_field_area）
         :param target_character_list: 目标角色列表（如 off_field_character，将被更新）
         :param force: 强制更新角色信息，默认False（即已有角色则跳过）
+        :param equip: 是否顺便穿戴装备（角色面板此时已经打开，与上游一致）
         :param count_stars: 是否获取角色星级
         :return: 更新后的角色列表
         """
@@ -1325,12 +1316,19 @@ class CurrencyWars(Executable):
                         name = ''.join(lines)
                         logger.warning(f"OCR识别到角色名称：{name}，但未在角色列表中找到匹配项")
                         target_character_list[index] = Characters.new_character(name)  # 新增临时角色
-                        self.operator.click_point(0.5, 0.5, trace=False)  # 关闭信息框，避免影响下一个槽位
+                        self.operator.click_point(0.3, 0.5, trace=False)  # 关闭信息框，避免影响下一个槽位
                         continue
                     if count_stars and not char.is_npc:
                         char.stars = get_stars(merge=3)
                     target_character_list[index] = char
-                    self.operator.click_point(0.5, 0.5, trace=False)  # 点击空白处关闭信息框
+                    if equip and not char.is_npc and char.name in self.strategy_characters:
+                        # 攻略角色：面板已打开，点「装备推荐」固定坐标（上游 e4b4eae 已删除该模板）
+                        self.operator.click_point(0.77, 0.75, after_sleep=0.5, trace=False)
+                        _, box = self.operator.locate_any([CWIMG.EQUIP, CWIMG.SYNTHESIS], confidence=0.8)
+                        if box:
+                            self.operator.click_box(box, after_sleep=0.5)
+                            char.equip_count += 1
+                    self.operator.click_point(0.3, 0.5, trace=False)  # 点击空白处关闭信息框（与上游 e4b4eae 一致）
                 else:
                     target_character_list[index] = None  # 未识别到角色
 
@@ -1340,10 +1338,11 @@ class CurrencyWars(Executable):
 
         return target_character_list
 
-    def get_off_field_area(self, force=False):
+    def get_off_field_area(self, force=False, equip=True):
         """获取后台角色信息"""
         self._get_character_in_area(areas=self.off_field_area, target_character_list=self.off_field_character,
                                     force=force,
+                                    equip=equip,
                                     count_stars=True,
                                     use_backup_ocr=True)
         for char in self.off_field_character:
@@ -1351,10 +1350,11 @@ class CurrencyWars(Executable):
                 char.is_placed = True
         logger.info(f"当前后台角色：{self.off_field_character}")
 
-    def get_on_field_area(self, force=False):
+    def get_on_field_area(self, force=False, equip=True):
         """获取前台角色信息"""
         self._get_character_in_area(areas=self.on_field_area, target_character_list=self.on_field_character,
                                     force=force,
+                                    equip=equip,
                                     count_stars=True)
         for char in self.on_field_character:
             if char is not None:
@@ -1693,10 +1693,18 @@ class CurrencyWars(Executable):
         prev_stage_name: StageName | None = None
         fold_hits = 0  # 连续识别到 FOLD（无）的次数
         while True:  # 用无限循环 + 内部break控制退出
-            stage_index, _ = self.operator.wait_any_img(img_list, timeout=15, interval=1)
+            stage_index, _ = self.operator.wait_any_img(img_list, timeout=self.STAGE_STATE_TIMEOUT, interval=1)
             self.operator.sleep(1.5)
             # 检查是否超时（未识别到任何状态）
             if stage_index == -1:
+                # 小队生命值归零时游戏会进入「挑战失败」结算，按钮出现得比普通结算晚，
+                # 先按文字兜底处理，避免整局任务因为一个已知界面直接失败。
+                if self._handle_defeat_screen():
+                    # 失败结算已经点完「下一步」回到货币战争主界面，本局到此结束。
+                    # 不能 continue 再等一轮状态检测：主界面上没有任何关卡状态模板，
+                    # 只会再超时一次然后抛 RuntimeError。
+                    logger.info("挑战失败结算已处理，本局结束")
+                    return self.handle_stage_transitioned()
                 if self.operator.click_img(CWIMG.STORE):
                     continue
                 raise RuntimeError("关卡状态检测超时，未识别到任何图片")
@@ -1772,6 +1780,26 @@ class CurrencyWars(Executable):
         self.is_game_over = True  # 标记游戏结束
         return True
 
+    def _handle_defeat_screen(self) -> bool:
+        """识别「挑战失败」结算界面并走完退出流程；不是该界面时返回 False。
+
+        小队生命值归零后，游戏会先播一段对局评价动画再显示「挑战失败」和「下一步」，
+        按钮出现得比普通战斗结算晚，固定模板容易错过。这里用 OCR 文字兜底，
+        让本局能正常收尾并进入下一局，而不是让整个任务因超时失败。
+        """
+        rows = self.operator.ocr(from_x=self.DEFEAT_OCR_FROM_X, from_y=self.DEFEAT_OCR_FROM_Y,
+                                 to_x=self.DEFEAT_OCR_TO_X, to_y=self.DEFEAT_OCR_TO_Y)
+        text = "".join(str(item[1]) for item in rows or ())
+        # 「挑战失败」是最可靠的标志；标题被动画/字体变化影响时，用
+        # 「对局评价 + 小队生命值为 0」组合兜底。正常通关的结算也会显示「对局评价」，
+        # 但生命值不是 0，因此必须把 0 一起判掉，避免把通关误判成挑战失败。
+        health_empty = re.search(r"小队生命值[:：]?0(?!\d)", text.replace(" ", ""))
+        if "挑战失败" not in text and not ("对局评价" in text and health_empty):
+            return False
+        logger.warning("检测到「挑战失败」：小队生命值归零，本局已结束，返回货币战争主界面")
+        self.handle_game_over(None)
+        return True
+
     def handle_click_blank(self, _: StageName | None) -> bool:
         """处理Boss预览界面的逻辑"""
         self.operator.click_point(0.5, 0.70, after_sleep=1)
@@ -1833,9 +1861,48 @@ class CurrencyWars(Executable):
         return bool(self.operator.click_point(*centers[target], after_sleep=0.5,
                                               tag=f"选择第{target + 1}张投资策略"))
 
+    def _try_select_recommended_invest_card(self) -> bool:
+        """按攻略推荐挑投资策略卡，没命中就刷新卡牌继续找。
+
+        推荐表按优先级排列（越靠左越优先），会清空/替换阵容的卡不选。
+        刷新会用掉三张卡各自的一次性按钮；用尽后返回 False，交给安全度逻辑兜底。
+
+        :return: True-已选中并点击推荐卡；False-没有推荐或刷新用尽仍未命中
+        """
+        matcher = self.recommended_strategy_matcher
+        if matcher is None:
+            return False
+        context = getattr(self.operator, "window_context", None)
+        width = getattr(context, "width", 0) or 0
+        for attempt in range(self.INVEST_STRATEGY_REFRESH_TIMES + 1):
+            titles, card_boxes, risk_by_column = self._read_invest_cards()
+            if not titles:
+                break
+            match = pick_recommended_column(titles, risk_by_column, matcher)
+            if match is not None:
+                column, title = match
+                logger.info(f"投资策略按推荐选择：第{column + 1}张「{title}」")
+                self._selected_invest_card_title = title
+                self._record_invest_strategy(title)
+                box = card_boxes.get(column)
+                if box is not None and self.operator.click_box(box):
+                    return True
+                return bool(self.operator.click_point(
+                    *self.INVEST_CARD_CENTERS[column], tag=f"选择第{column + 1}张投资策略"))
+            if attempt == self.INVEST_STRATEGY_REFRESH_TIMES:
+                break
+            if not refresh_unmatched_invest_card(
+                    self.operator, CWIMG.INVEST_STRATEGY_REFRESH, titles, risk_by_column, width):
+                break
+        logger.info("投资策略未刷到攻略推荐，改按安全度选择")
+        return False
+
     def handle_invest_strategy(self, prev_stage: StageName | None) -> bool:
-        """处理投资策略选择界面的逻辑：先避开会清空/替换阵容的卡，收藏卡仅在其安全时沿用"""
-        self._select_invest_strategy_card()
+        """处理投资策略选择界面：优先攻略推荐，其次避开会清空/替换阵容的卡"""
+        if not self._try_select_recommended_invest_card():
+            self._select_invest_strategy_card()
+            # 兜底路径也记进「本局已选投资策略」，否则结算摘要只能显示「未记录」
+            self._record_invest_strategy(self._selected_invest_card_title or "")
         self.operator.click_img(IMG.ENSURE2, after_sleep=1, retry=3)
         self.post_invest_strategy()
         return False
@@ -2262,13 +2329,20 @@ class CurrencyWars(Executable):
         self.mid_level = strategy_data.get("mid_level", 7)
         self.strategy_code = strategy_data.get("share_code", "")
         self.strategy_special_events = strategy_data.get("special_events", {})
+        # 攻略推荐的奇遇伙伴：空格分隔，? 前缀表示软优先（命中更好，不强制重开）
+        self.recommend_encounter_partners = str(strategy_data.get("recommend_encounter_partners") or "")
         # 攻略推荐的投资策略：分号（含全角）分隔、按优先级排列，与 cw_plus 的解析口径保持一致
-        self.recommend_invest_strategies = tuple(
-            name
-            for name in (re.sub(r"\s+", "", item) for item in
-                         re.split(r"[;；\n]+", str(strategy_data.get("recommend_invest_strategies") or "")))
-            if name
-        )
+        self.recommend_invest_strategies = _parse_recommendations(
+            strategy_data.get("recommend_invest_strategies"), r"[;；\n]+")
+        # 推荐的投资环境：数组或空格分隔字符串，? 前缀表示软优先
+        self.recommend_environments = _parse_recommendations(
+            strategy_data.get("recommend_environments"), r"\s+")
+        # 三选一时优先沿用的候选表；会清空/替换阵容的推荐在这里就被剔除
+        self.recommended_strategy_matcher = build_priority_matcher(self.recommend_invest_strategies)
+        if self.recommended_strategy_matcher is not None:
+            logger.info(f"攻略推荐投资策略：{self.recommended_strategy_matcher.value}")
+        if self.recommend_environments:
+            logger.info(f"攻略推荐投资环境：{' '.join(self.recommend_environments)}")
         # 在攻略中的角色设置成最高优先级
         strategy_on_field: dict[str, int] = strategy_data.get("on_field", {})
         strategy_off_field: dict[str, int] = strategy_data.get("off_field", {})
@@ -2312,6 +2386,9 @@ class CurrencyWars(Executable):
         self.strategy_characters.clear()
         self.strategy_code = ""
         self.recommend_invest_strategies = ()
+        self.recommend_environments = ()
+        self.recommended_strategy_matcher = None
+        self.recommend_encounter_partners = ""
         logger.info("已卸载当前攻略，角色优先级已重置")
 
     def place_character(self) -> bool:

@@ -50,6 +50,9 @@ public partial class TaskPageViewModel : PageViewModel
             () => InstallStrategyCommand.Execute(null));
         
         if (Cache.Strategies.Count == 0) _ = RefreshStrategies();
+        // 攻略列表通常来自缓存、不会触发刷新，这里启动时先同步一次：
+        // 旧版本可能把上一份攻略的推荐值存进了配置，界面必须与当前攻略文件保持一致。
+        ApplyStrategyRecommendations(force: false);
         return;
 
         void OnCachePropertyChanged(object? _, PropertyChangedEventArgs args)
@@ -184,53 +187,75 @@ public partial class TaskPageViewModel : PageViewModel
         }
     }
 
+    private bool _suppressStrategySelectionSync;
+
     public int CurrencyWarsStrategyIndex
     {
         get => CosmicStrifeConfig.CurrencyWarsStrategyIndex;
         set
         {
-            var previous = CosmicStrifeConfig.CurrencyWarsStrategyIndex >= 0
-                ? Cache.Strategies.ElementAtOrDefault(CosmicStrifeConfig.CurrencyWarsStrategyIndex)
-                : null;
-            var strategy = value >= 0 ? Cache.Strategies.ElementAtOrDefault(value) : null;
+            // 重建攻略列表时下拉框会把临时选中项（-1/0）写回，忽略掉，避免冲掉已选攻略
+            if (_suppressStrategySelectionSync || value < 0) return;
+            if (value == CosmicStrifeConfig.CurrencyWarsStrategyIndex) return;
             CosmicStrifeConfig.CurrencyWarsStrategyIndex = value;
             OnPropertyChanged();
-            CosmicStrifeConfig.CurrencyWarsStrategy = strategy?.FileName ?? "";
-            // 选择攻略时自动带入其推荐投资环境（多个候选以空格分隔，? 前缀表示可选）；
-            // 输入框为空或仍是上一份攻略带入的内容时才覆盖，避免冲掉手动填写
-            var environments = strategy is { RecommendEnvironments.Count: > 0 }
-                ? string.Join(" ", strategy.RecommendEnvironments)
-                : "";
-            var previousEnvironments = previous is { RecommendEnvironments.Count: > 0 }
-                ? string.Join(" ", previous.RecommendEnvironments)
-                : "";
-            if (environments.Length > 0 &&
-                CanAutoFill(CosmicStrifeConfig.CurrencyWarsRerollInvestEnvironments, previousEnvironments))
-                CosmicStrifeConfig.CurrencyWarsRerollInvestEnvironments = environments;
-            // 选择攻略时自动带入其推荐投资策略（攻略按优先级分号分隔，这里合并为同一阶段的候选表）
-            var investStrategies = BuildInvestStrategyText(strategy?.RecommendInvestStrategies);
-            if (investStrategies.Length > 0 &&
-                CanAutoFill(CosmicStrifeConfig.CurrencyWarsRerollInvestStrategies,
-                    BuildInvestStrategyText(previous?.RecommendInvestStrategies)))
-                CosmicStrifeConfig.CurrencyWarsRerollInvestStrategies = investStrategies;
-            OnPropertyChanged(nameof(SelectedStrategyInvestHint));
+            if (Cache.Strategies.Count == 0) return;  // 列表还没加载好，别把已保存的配置清空
+            // 切换攻略后投资环境/投资策略完全跟随该攻略的推荐值：没有推荐就清空，
+            // 不能保留上一份攻略的内容，否则界面上会看到「环境是A、策略是B」的混合旧值。
+            ApplyStrategyRecommendations(force: true);
         }
     }
 
-    /// <summary>输入框为空或仍是上一份攻略带入的内容时，才允许自动带入，避免覆盖手动填写。</summary>
-    private static bool CanAutoFill(string current, string previousAuto)
-        => current.Length == 0 || current == previousAuto;
+    /// <summary>把所选攻略的投资环境/投资策略同步到配置。</summary>
+    /// <param name="force">true-用户刚切换攻略，无条件覆盖；false-启动加载时只覆盖没被手动改过的值。</param>
+    private void ApplyStrategyRecommendations(bool force)
+    {
+        var strategy = Cache.Strategies.ElementAtOrDefault(CosmicStrifeConfig.CurrencyWarsStrategyIndex);
+        if (strategy is null) return;
+        CosmicStrifeConfig.CurrencyWarsStrategy = strategy.FileName;
 
-    /// <summary>把攻略里按优先级排列的投资策略（分号分隔）转成配置格式：同一阶段内用 | 分隔候选，越靠左越优先。</summary>
-    private static string BuildInvestStrategyText(string? recommend)
+        // 投资环境：多个候选以空格分隔，? 前缀表示软优先。
+        var environments = strategy.RecommendEnvironments.Count > 0
+            ? string.Join(" ", strategy.RecommendEnvironments)
+            : "";
+        var environmentAuto = CosmicStrifeConfig.CurrencyWarsRerollInvestEnvironmentsAuto;
+        var environmentUntouched = environmentAuto.Length == 0  // 旧版本没有快照，按自动带入处理
+            || CosmicStrifeConfig.CurrencyWarsRerollInvestEnvironments == environmentAuto;
+        if (force || environmentUntouched)
+        {
+            CosmicStrifeConfig.CurrencyWarsRerollInvestEnvironments = environments;
+            CosmicStrifeConfig.CurrencyWarsRerollInvestEnvironmentsAuto = environments;
+        }
+
+        // 投资策略：攻略按优先级分号分隔，这里合并为同一阶段的候选表。
+        // 带入的候选统一加 ? 前缀：软优先，只影响三选一时的挑选，不强制刷开局。
+        var investStrategies = BuildInvestStrategyText(strategy.RecommendInvestStrategies, soft: true);
+        var strategyAuto = CosmicStrifeConfig.CurrencyWarsRerollInvestStrategiesAuto;
+        var strategyUntouched = strategyAuto.Length == 0
+            || CosmicStrifeConfig.CurrencyWarsRerollInvestStrategies == strategyAuto;
+        if (force || strategyUntouched)
+        {
+            CosmicStrifeConfig.CurrencyWarsRerollInvestStrategies = investStrategies;
+            CosmicStrifeConfig.CurrencyWarsRerollInvestStrategiesAuto = investStrategies;
+        }
+
+        OnPropertyChanged(nameof(SelectedStrategyInvestHint));
+    }
+
+    /// <summary>
+    /// 把攻略里按优先级排列的投资策略（分号分隔）转成配置格式：同一阶段内用 | 分隔候选，越靠左越优先。
+    /// </summary>
+    /// <param name="soft">true 时给每个候选加 ? 前缀，表示软优先（不强制刷开局）。</param>
+    private static string BuildInvestStrategyText(string? recommend, bool soft = false)
     {
         if (string.IsNullOrWhiteSpace(recommend)) return "";
         var names = recommend
             .Split(new[] { ';', '；', '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries)
-            .Select(name => name.Trim().Replace(" ", ""))
+            .Select(name => name.Trim().TrimStart('?', '？').Replace(" ", ""))
             .Where(name => name.Length > 0)
             .Distinct();
-        return string.Join("|", names);
+        var prefix = soft ? "?" : "";
+        return string.Join("|", names.Select(name => prefix + name));
     }
 
     /// <summary>投资策略输入框的格式说明</summary>
@@ -241,8 +266,8 @@ public partial class TaskPageViewModel : PageViewModel
             var recommend = Cache.Strategies
                 .ElementAtOrDefault(CosmicStrifeConfig.CurrencyWarsStrategyIndex)?.RecommendInvestStrategies;
             return string.IsNullOrWhiteSpace(recommend)
-                ? "格式：| 分隔＝任一命中即可（越靠左越优先）；; 分隔＝按阶段依次指定。"
-                : "已按攻略带入（越靠左越优先）；| 分隔＝任一命中即可，; 分隔＝按阶段依次指定。";
+                ? Resources.CurrencyWarsInvestStrategyHintPlain
+                : Resources.CurrencyWarsInvestStrategyHintRecommended;
         }
     }
 
@@ -315,10 +340,39 @@ public partial class TaskPageViewModel : PageViewModel
         try
         {
             var strategies = await _backendService.GetStrategiesAsync();
-            Cache.Strategies.Clear();
-            foreach (var strategy in strategies)
-                Cache.Strategies.Add(strategy);
-            CurrencyWarsStrategyIndex = 0;
+            var previousIndex = CosmicStrifeConfig.CurrencyWarsStrategyIndex;
+            var previousFile = CosmicStrifeConfig.CurrencyWarsStrategy;
+            // 清空/重建 ItemsSource 期间下拉框会写回临时的选中项，先屏蔽，避免误清空投资配置
+            _suppressStrategySelectionSync = true;
+            try
+            {
+                Cache.Strategies.Clear();
+                foreach (var strategy in strategies)
+                    Cache.Strategies.Add(strategy);
+            }
+            finally
+            {
+                _suppressStrategySelectionSync = false;
+            }
+            // 优先按文件名恢复上次选择的攻略（列表顺序可能变化），名字找不到再退回索引
+            var restored = -1;
+            if (!string.IsNullOrEmpty(previousFile))
+            {
+                for (var i = 0; i < Cache.Strategies.Count; i++)
+                {
+                    if (Cache.Strategies[i].FileName != previousFile) continue;
+                    restored = i;
+                    break;
+                }
+            }
+            if (restored < 0)
+                restored = previousIndex >= 0 && previousIndex < Cache.Strategies.Count ? previousIndex : 0;
+            CosmicStrifeConfig.CurrencyWarsStrategyIndex = restored;
+            OnPropertyChanged(nameof(CurrencyWarsStrategyIndex));  // 让下拉框重新按配置取选中项
+            // 启动/刷新后把自动带入的旧值（例如旧版本按别份攻略保存下来的环境）对齐到当前攻略；
+            // 同一份攻略（仅索引变化）则保留手动修改过的值。
+            var current = Cache.Strategies.ElementAtOrDefault(restored);
+            ApplyStrategyRecommendations(force: current is not null && current.FileName != previousFile);
         }
         catch (Exception ex)
         {

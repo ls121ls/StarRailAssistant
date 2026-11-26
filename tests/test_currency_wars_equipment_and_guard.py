@@ -55,8 +55,7 @@ INVESTMENT_DATA = ROOT / "tasks" / "currency_wars" / "data" / "currency_war_inve
 # --------------------------------------------------------------------------
 
 def test_equipment_rounds_come_from_one_source():
-    """主任务与 cw_plus 必须使用同一份装备节点常量。"""
-    assert main_module.EQUIPMENT_ROUNDS is guard.EQUIPMENT_ROUNDS
+    """主任务已改回上游「每 2 轮刷新并穿戴」，装备节点常量只由 cw_plus 使用，但仍须单一来源。"""
     assert equipment_policy.EQUIPMENT_ROUNDS is guard.EQUIPMENT_ROUNDS
     assert guard.EQUIPMENT_ROUNDS == frozenset({(1, 4), (1, 9), (2, 4), (2, 7), (3, 4), (3, 7)})
 
@@ -191,38 +190,141 @@ def test_off_field_area_keeps_single_rectangle():
 
 
 # --------------------------------------------------------------------------
-# 装备轮：缺少「装备推荐」模板时必须整轮跳过，不能动阵容缓存
+# 穿戴：跟随上游在「扫描槽位、面板已打开」时点固定坐标，不再依赖模板
 # --------------------------------------------------------------------------
 
-class _EquipOperator:
-    def __init__(self):
+class _ScanOperator:
+    window_context = SimpleNamespace(width=1920, height=1080)
+
+    def __init__(self, name: str | None = "银狼LV.999", has_equip: bool = True):
+        self.name = name
+        self.has_equip = has_equip
         self.clicked: list[tuple] = []
+        self.clicked_boxes: list[object] = []
+        self.located: list[str] = []
+
+    def mouse_down(self, *args, **kwargs):
+        return True
+
+    def mouse_up(self, *args, **kwargs):
+        return True
+
+    def sleep(self, *args, **kwargs):
+        return None
+
+    def ocr(self, **kwargs):
+        if self.name is None:
+            return None
+        return [([[0, 0], [100, 0], [100, 20], [0, 20]], self.name, 1.0)]
+
+    def locate_all(self, template, **kwargs):
+        self.located.append(str(template))
+        return []
+
+    def locate_any(self, templates, **kwargs):
+        if not self.has_equip:
+            return -1, None
+        return 0, object()
+
+    def click_box(self, box, **kwargs):
+        self.clicked_boxes.append(box)
+        return True
 
     def click_point(self, *args, **kwargs):
         self.clicked.append(args)
+        return True
 
 
-class _EquipStub:
-    equip_cached_characters = main_module.CurrencyWars.equip_cached_characters
+class _ScanStub:
+    _get_character_in_area = main_module.CurrencyWars._get_character_in_area
 
-    def __init__(self, character):
-        self.operator = _EquipOperator()
-        self.on_field_character = [character]
-        self.off_field_character = [None]
-        self.on_field_area = [(0.1, 0.1)]
-        self.off_field_area = [(0.5, 0.5)]
+    def __init__(self, name: str = "银狼LV.999", *, in_strategy: bool = True,
+                 operator: _ScanOperator | None = None):
+        self.operator = operator or _ScanOperator(name)
+        self.strategy_characters = {name: 1} if in_strategy else {}
 
 
-def test_equip_round_is_skipped_without_recommend_template(monkeypatch, tmp_path):
-    """模板缺失时 locate 恒返回 None，若继续执行会把角色缓存清空，
-    随后 place_character 误判空位并把场上攻略角色换掉（20261121 复盘）。"""
-    monkeypatch.setattr(main_module.CWIMG, "EQUIPMENT_RECOMMEND", str(tmp_path / "missing.png"))
-    character = main_module.Characters.get_character("银狼LV.999")
-    stub = _EquipStub(character)
+def _fresh_character(name: str = "银狼LV.999"):
+    character = main_module.Characters.get_character(name)
+    character.equip_count = 0
+    return character
 
-    assert stub.equip_cached_characters(sync_layout=False) == 0
-    assert stub.on_field_character == [character]
-    assert stub.operator.clicked == []
+
+def test_equip_happens_while_scanning_with_fixed_point():
+    """扫描到攻略角色、面板已打开时，点 (0.77, 0.75) 的「装备推荐」并点装备/合成。"""
+    _fresh_character()
+    stub = _ScanStub()
+    target: list = [None]
+
+    stub._get_character_in_area([(0.1, 0.1)], target, force=True, equip=True, count_stars=True)
+
+    assert target[0] is not None and target[0].name == "银狼LV.999"
+    assert (0.77, 0.75) in stub.operator.clicked  # 固定坐标点「装备推荐」
+    assert len(stub.operator.clicked_boxes) == 1  # 点了装备/合成
+    assert target[0].equip_count == 1
+
+
+def test_equip_does_not_require_recommend_template():
+    """上游 e4b4eae 已删除「装备推荐」模板；这里锁死扫描过程中不查该模板。"""
+    _fresh_character()
+    stub = _ScanStub()
+
+    stub._get_character_in_area([(0.1, 0.1)], [None], force=True, equip=True, count_stars=True)
+
+    assert all("equipment_recommend" not in path for path in stub.operator.located)
+
+
+def test_equip_skipped_for_non_strategy_character():
+    """不在攻略里的角色不点装备推荐。"""
+    _fresh_character()
+    stub = _ScanStub(in_strategy=False)
+
+    stub._get_character_in_area([(0.1, 0.1)], [None], force=True, equip=True, count_stars=True)
+
+    assert (0.77, 0.75) not in stub.operator.clicked
+    assert stub.operator.clicked_boxes == []
+
+
+def test_equip_skipped_when_equip_flag_disabled():
+    """equip=False 时只扫描角色，不打开装备推荐。"""
+    _fresh_character()
+    stub = _ScanStub()
+
+    stub._get_character_in_area([(0.1, 0.1)], [None], force=True, equip=False, count_stars=True)
+
+    assert (0.77, 0.75) not in stub.operator.clicked
+    assert stub.operator.clicked_boxes == []
+
+
+class _RefreshStub:
+    refresh_character = main_module.CurrencyWars.refresh_character
+
+    def __init__(self):
+        self.operator = SimpleNamespace(sleep=lambda *args, **kwargs: None)
+        self.calls: list[tuple[str, bool, bool]] = []
+        self.on_field_character: list = []
+        self.off_field_character: list = []
+        self.in_hand_character: list = []
+
+    def get_on_field_area(self, force=False, equip=True):
+        self.calls.append(("前台", force, equip))
+
+    def get_off_field_area(self, force=False, equip=True):
+        self.calls.append(("后台", force, equip))
+
+    def _sync_off_field_area(self):
+        return None
+
+
+def test_refresh_character_scans_both_areas_with_equip():
+    """刷新角色时必须把 equip 传到前后台扫描里（上游的装备发生在扫描过程中）。"""
+    stub = _RefreshStub()
+    stub.refresh_character()
+    assert stub.calls == [("前台", True, True), ("后台", True, True)]
+
+    stub = _RefreshStub()
+    stub.refresh_character(equip=False)
+    assert stub.calls == [("前台", True, False), ("后台", True, False)]
 
 
 # --------------------------------------------------------------------------
@@ -545,7 +647,7 @@ def test_apply_recommendations_filters_clearing_strategy():
     stub.recommend_invest_strategies = ("大裁员", "佩佩驾到")
 
     assert stub.apply_strategy_recommendations() is True
-    matcher = stub.wanted_invest_strategies[0]
+    matcher = stub.recommended_strategy_matcher
     assert matcher.match("佩佩驾到") is True
     assert matcher.match("大裁员") is False
 

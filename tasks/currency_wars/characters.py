@@ -181,7 +181,9 @@ class Characters:
     Aventurine_Waveflair = Character('砂金·戏浪', 4, Positioning.OnField)
     Guinaifen = Character('桂乃芬', 1, Positioning.OnOffField)
     Pearl = Character('真珠', 1, Positioning.OffField)
-    Aeon_Aha = Character('星神★阿哈', 7, Positioning.OnField)
+    # 阿哈有 4/5/7 费三种形态，商店里最常见的是 4 费基础卡；
+    # 按 7 费记录会让金币不足 7 时误判为买不起，因此按基础卡费用登记。
+    Aeon_Aha = Character('星神★阿哈', 4, Positioning.OnField)
     Clara = Character('克拉拉', 5, Positioning.OnOffField)
     Xueyi = Character('雪衣', 5, Positioning.OnField)
     KingPomPom = Character('帕姆王', 5, Positioning.OffField)

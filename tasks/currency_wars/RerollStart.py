@@ -7,40 +7,8 @@ from SRACore.util import strutil
 from SRACore.util.logger import logger
 from tasks.img import CWIMG, IMG
 from .CurrencyWars import CurrencyWars, StageName
+from .invest_cards import PriorityMatcher, build_priority_matcher  # noqa: F401 - PriorityMatcher 保留在原位置导出
 from .shared_constants import investment_risk
-
-
-class PriorityMatcher(strutil.StrMatcher):
-    """同一阶段内的多个候选投资策略，命中越靠前的候选优先级越高。
-
-    配置中用 ``|`` 分隔候选，例如 ``A|B|C`` 表示三选一里出现任意一张即可，
-    并且按 A → B → C 的顺序优先选择。攻略推荐的投资策略表（分号分隔、越靠前越优先）
-    也会被转换成这种形式，见 :meth:`RerollStart.apply_strategy_recommendations`。
-    """
-
-    SEPARATOR = re.compile(r"[|｜]")
-    # 卡名末尾的叹号经常被 OCR 漏掉（如「艾丝妲的猛犬！」），匹配时统一去掉
-    TRAILING_PUNCTUATION = "!！?？"
-
-    def __init__(self, value: str):
-        names = (strutil.clean_text(item).rstrip(self.TRAILING_PUNCTUATION)
-                 for item in self.SEPARATOR.split(strutil.normalize_unicode(value)))
-        self.names = [name for name in names if name]
-        super().__init__("|".join(self.names))
-
-    def __bool__(self) -> bool:
-        return bool(self.names)
-
-    def match(self, other: str) -> bool:
-        return self.priority(other) is not None
-
-    def priority(self, other: str) -> int | None:
-        """返回命中的候选下标，未命中返回 None；下标越小优先级越高。"""
-        text = strutil.clean_text(strutil.normalize_unicode(other))
-        for index, name in enumerate(self.names):
-            if name in text:
-                return index
-        return None
 
 
 class RerollStart(CurrencyWars):
@@ -62,33 +30,29 @@ class RerollStart(CurrencyWars):
     INVEST_STRATEGY_OCR_TO_X = 0.859
     INVEST_STRATEGY_OCR_TO_Y = 0.472
 
-    # 投资环境OCR区域（基于1920x1080截图坐标: 235,360-1700,410）
-    INVEST_ENV_OCR_FROM_X = 0.122
-    INVEST_ENV_OCR_FROM_Y = 0.333
-    INVEST_ENV_OCR_TO_X = 0.885
-    INVEST_ENV_OCR_TO_Y = 0.380
-
     # 奇遇伙伴名称OCR区域（基于1920x1080截图坐标: 1152,648-1344,713）
     ENCOUNTER_PARTNER_OCR_FROM_X = 0.6
     ENCOUNTER_PARTNER_OCR_FROM_Y = 0.6
     ENCOUNTER_PARTNER_OCR_TO_X = 0.7
     ENCOUNTER_PARTNER_OCR_TO_Y = 0.66
 
-    def __init__(self, operator, runtimes):
-        super().__init__(operator, runtimes)
+    def __init__(self, operator, runtimes, isPointRewardsEnabled: bool = False):
+        # 保留可选参数兼容旧调用方；CosmicStrifeTask 现在改用属性赋值传入该开关，
+        # 使构造签名与上游保持一致，后续合并上游不会再出现 TypeError。
+        super().__init__(operator, runtimes, isPointRewardsEnabled)
         self.reroll = False  # 重开标志
         self.wanted_invest_env: list[strutil.StrMatcher] | None = None  # 需要的投资环境
         self.optional_invest_env: list[strutil.StrMatcher] | None = None  # 可选的投资环境
+        self._raw_invest_env: str = ""  # 前端填写的原始投资环境文本（用于识别自动带入的推荐值）
         self.wanted_invest_strategies: list[strutil.StrMatcher] | None = None  # 各阶段需要的投资策略（列表，按阶段顺序）
         self.wanted_boss_names: list[strutil.StrMatcher] | None = None  # 需要的Boss名称
-        self.wanted_encounter_partners: list[strutil.StrMatcher] | None = None  # 需要的奇遇伙伴名称
+        self.wanted_encounter_partners: list[strutil.StrMatcher] | None = None  # 必选的奇遇伙伴名称
+        self.optional_encounter_partners: list[strutil.StrMatcher] | None = None  # 软优先的奇遇伙伴名称
         self.wanted_boss_affixes: list[strutil.StrMatcher] | None = None  # 必须出现的boss词缀
         self.hate_boss_affixes: list[strutil.StrMatcher] | None = None  # 讨厌的boss词缀，出现就重开
         self.invest_strategy_stage = 0  # 投资策略阶段
         self.invest_strategy_satisfied = False  # 满意标志
         self.opening_satisfied = False  # 是否已刷到理想开局（此后转为按攻略打完整局）
-        self.recommended_strategy_matcher: PriorityMatcher | None = None  # 开局达成后三选一时优先沿用的候选表
-        self._detected_env_names: list[str] = []  # 最近一次识别到的投资环境名称（与下标对应）
         self._last_strategy_cards: list[str] = []  # 最近一次识别到的三张投资策略卡名
         self.invest_env_satisfied = False  # 本轮进入对局时是否已刷到符合要求的投资环境
         self.encounter_partner_satisfied = False  # 本轮进入对局时是否已刷到符合要求的奇遇伙伴
@@ -119,6 +83,7 @@ class RerollStart(CurrencyWars):
 
     def set_invest_env(self, invest_env: str):
         """设置投资环境"""
+        self._raw_invest_env = invest_env
         invest_env_tokens = invest_env.split()
         self.wanted_invest_env = list()
         self.optional_invest_env = list()
@@ -133,12 +98,13 @@ class RerollStart(CurrencyWars):
 
         投资策略使用分号分隔，按照顺序分别对应阶段1、阶段2...
         同一阶段内可用 `|` 分隔多个候选：三选一里出现任意一张即可，越靠左越优先。
-        留空表示该阶段无要求。
-        例如：
+        留空表示该阶段无要求；所有候选都带 `?` 前缀时整体按软优先处理（只作为优先挑选，
+        不因刷不到而重开）。例如：
         - "策略1;策略2"：阶段1需要策略1，阶段2需要策略2
         - "策略1|策略2"：阶段1的候选为策略1、策略2，命中任意一张即算满足
         - ";策略2"：阶段1无要求，阶段2需要策略2
         - "策略1;"：阶段1需要策略1，满足后即达成理想开局，按攻略打完整局
+        - "?策略1|?策略2"：只优先挑选，不强制刷开局
         """
         if not invest_strategy:
             return
@@ -147,15 +113,26 @@ class RerollStart(CurrencyWars):
         # 去除末尾空字符串（如"策略1;"会分割为["策略1", ""]）
         if stages[-1] == "":
             stages.pop()
+        raw_candidates = [candidate.strip() for stage in stages
+                          for candidate in re.split(r"[|｜]", stage) if candidate.strip()]
+        soft = bool(raw_candidates) and all(name.startswith(("?", "？")) for name in raw_candidates)
+        # 去掉每个候选前的 ?，避免问号留在卡名匹配里
+        stages = [re.sub(r"(^|[|｜])\s*[?？]", r"\1", stage).strip() for stage in stages]
         for stage in stages:
             for candidate in re.split(r"[|｜]", stage):
                 if investment_risk(candidate) == 2:
                     logger.warning(f"投资策略候选「{candidate.strip()}」会清空/替换阵容，"
                                    f"仍按显式配置参与匹配，请确认是否要移除")
         matchers = [self._build_strategy_matcher(stage) for stage in stages]
+        priority_matcher = next((m for m in matchers if isinstance(m, PriorityMatcher)), None)
+        if soft:
+            # 整体软优先：只用于后续三选一的优先挑选，不作为开局必须命中的条件
+            if priority_matcher is not None:
+                self.recommended_strategy_matcher = priority_matcher
+            logger.info(f"投资策略配置为软优先（不强制刷开局）：{invest_strategy}")
+            return
         self.wanted_invest_strategies = matchers
         # 显式配置了候选表时，开局达成后的三选一也按它优先挑选
-        priority_matcher = next((m for m in matchers if isinstance(m, PriorityMatcher)), None)
         if priority_matcher is not None:
             self.recommended_strategy_matcher = priority_matcher
 
@@ -168,32 +145,90 @@ class RerollStart(CurrencyWars):
                 return matcher
         return strutil.RegexMatcher(strutil.clean_text(stage))
 
-    def apply_strategy_recommendations(self) -> bool:
-        """未显式配置投资策略时，沿用所选攻略推荐的投资策略。
+    @staticmethod
+    def _configured_strategy_names(configured: str) -> set[str]:
+        """把配置字符串拆成卡名集合，用于判断它是否只是攻略推荐的自动带入。"""
+        names: set[str] = set()
+        for stage in strutil.normalize_unicode(configured or "").split(";"):
+            for candidate in re.split(r"[|｜]", stage):
+                name = candidate.strip().lstrip("?？")
+                if name:
+                    names.add(strutil.clean_text(name))
+        return names
 
-        攻略里的推荐表是按优先级排列的候选（分号分隔），含义是「三选一里出现其中任意一张
-        即可，越靠前越优先」，因此合并成单阶段的候选表：阶段1命中任意一张即视为理想开局，
-        之后的投资策略三选一继续按这张表优先挑选（不刷新）。
+    @staticmethod
+    def _configured_env_names(configured: str) -> set[str]:
+        """把投资环境配置拆成名称集合，用于判断它是否只是攻略推荐的自动带入。"""
+        names: set[str] = set()
+        for candidate in strutil.normalize_unicode(configured or "").split():
+            name = candidate.strip().lstrip("?？")
+            if name:
+                names.add(strutil.clean_text(name))
+        return names
 
+    def apply_strategy_recommendations(self, configured: str = "") -> bool:
+        """未显式配置投资策略时，把攻略推荐作为三选一时的优先候选（不强制刷开局）。
+
+        攻略里的推荐表是按优先级排列的候选（分号分隔），合并成一张候选表：
+        后续每次三选一都优先挑这张表里的卡，没命中就刷新；但不会因为刷不到推荐而重开。
+        显式配置了投资策略时以显式配置为准；若配置内容与攻略推荐完全一致（前端旧版本
+        会自动带入），则视为软优先，避免把自动带入的推荐误当成必选条件。
+
+        :param configured: 前端填写的原始配置，用于识别「与推荐完全一致」的情况
         :return: True-已应用攻略推荐；False-攻略无推荐或已显式配置投资策略
         """
-        recommendations = self.recommend_invest_strategies
-        if not recommendations:
+        if not self.recommend_invest_strategies:
             return False
-        # 攻略推荐里若混入会清空/替换阵容的策略，直接剔除，避免刷开局把阵容刷没了。
-        safe = []
-        for name in recommendations:
-            if investment_risk(name) == 2:
-                logger.warning(f"攻略推荐的投资策略「{name}」会清空/替换阵容，已跳过")
-                continue
-            safe.append(name)
-        if not safe:
+        matcher = build_priority_matcher(self.recommend_invest_strategies)
+        if matcher is None:
             return False
-        self.recommended_strategy_matcher = PriorityMatcher("|".join(safe))
+        self.recommended_strategy_matcher = matcher
         if self.wanted_invest_strategies:
+            if configured and self._configured_strategy_names(configured) == set(matcher.names):
+                self.wanted_invest_strategies = None
+                logger.info("投资策略配置与攻略推荐一致，按软优先处理（不强制刷开局）")
+                return True
+            return False  # 前端显式配置优先，且按显式配置的必选/软优先处理
+        logger.info(f"未配置投资策略，按攻略推荐优先挑选（不强制刷开局）："
+                    f"{matcher.value.replace('|', '、')}")
+        return True
+
+    def apply_strategy_env_recommendations(self) -> bool:
+        """未显式配置投资环境时，沿用所选攻略推荐（? 前缀软优先，不强制重开）。
+
+        :return: True-已应用攻略推荐；False-攻略无推荐或已显式配置投资环境
+        """
+        if self.wanted_invest_env or self.optional_invest_env:
+            # 旧版本前端会把攻略推荐自动带进输入框并保存下来，读回来就成了「必选」，
+            # 于是不管换哪份攻略都在等同一个环境（表现为环境固定、反复重开）。
+            # 与当前攻略推荐完全一致时按软优先处理，避免把自动带入的推荐误当成必选条件。
+            recommended_names = {strutil.clean_text(name.lstrip("?？"))
+                                 for name in self.recommend_environments}
+            recommended_names.discard("")
+            raw_env = getattr(self, "_raw_invest_env", "")
+            if (recommended_names and raw_env
+                    and self._configured_env_names(raw_env) == recommended_names):
+                self.set_invest_env(" ".join(f"?{name.lstrip('?？')}"
+                                             for name in self.recommend_environments))
+                logger.info("投资环境配置与攻略推荐一致，按软优先处理（不强制刷开局）")
+                return True
+            return False  # 前端已显式配置，优先用前端的
+        if not self.recommend_environments:
             return False
-        self.wanted_invest_strategies = [self.recommended_strategy_matcher]
-        logger.info(f"未配置投资策略，沿用攻略推荐：{'、'.join(safe)}")
+        recommended = " ".join(self.recommend_environments)
+        self.set_invest_env(recommended)
+        logger.info(f"未配置投资环境，沿用攻略推荐：{recommended}")
+        return True
+
+    def apply_strategy_partner_recommendations(self) -> bool:
+        """未显式配置奇遇伙伴时，沿用所选攻略推荐的奇遇伙伴（空格分隔，? 软优先）。"""
+        if self.wanted_encounter_partners or self.optional_encounter_partners:
+            return False  # 前端已显式配置，优先用前端的
+        recommended = getattr(self, "recommend_encounter_partners", "") or ""
+        if not recommended.strip():
+            return False
+        self.set_encounter_partner(recommended)
+        logger.info(f"未配置奇遇伙伴，沿用攻略推荐：{recommended}")
         return True
 
     def set_boss_name(self, boss_names: str):
@@ -213,14 +248,22 @@ class RerollStart(CurrencyWars):
         """设置奇遇伙伴要求
 
         多个伙伴名以空格分隔，识别到其中任意一个即视为符合要求；留空表示不限制。
+        带 ``?`` 前缀的伙伴为软优先：命中更好，但刷不到不会重开；不带前缀的是必选。
         """
         self.wanted_encounter_partners = list()
+        self.optional_encounter_partners = list()
         if not encounter_partners:
             return
         for item in encounter_partners.split():
-            name = strutil.clean_text(item)
-            if name:
-                self.wanted_encounter_partners.append(strutil.RegexMatcher(name))
+            optional = item.startswith(("?", "？"))
+            name = strutil.clean_text(item[1:] if optional else item)
+            if not name:
+                continue
+            matcher = strutil.RegexMatcher(name)
+            if optional:
+                self.optional_encounter_partners.append(matcher)
+            else:
+                self.wanted_encounter_partners.append(matcher)
 
     def set_boss_affix(self, boss_affix: str):
         """设置boss词缀"""
@@ -245,11 +288,15 @@ class RerollStart(CurrencyWars):
                 logger.info("Boss名称不符合要求，准备重开...")
                 self.reroll = True
 
-        if not self.reroll and self.wanted_encounter_partners:
+        if not self.reroll and (self.wanted_encounter_partners or self.optional_encounter_partners):
             logger.info("检测到开局，正在识别奇遇伙伴...")
             if not self._detect_encounter_partner():
-                logger.info("奇遇伙伴不符合要求，准备重开...")
-                self.reroll = True
+                # 只有「必选」伙伴未命中才重开；软优先伙伴刷不到就继续游戏
+                if self.wanted_encounter_partners:
+                    logger.info("必选奇遇伙伴不符合要求，准备重开...")
+                    self.reroll = True
+                else:
+                    logger.info("软优先奇遇伙伴未命中，继续游戏...")
             else:
                 self.encounter_partner_satisfied = True
                 logger.info("奇遇伙伴符合要求，继续游戏...")
@@ -266,30 +313,35 @@ class RerollStart(CurrencyWars):
         # 每次判定前重置，避免上一次的匹配结果影响本轮
         self.invest_env_satisfied = False
         if not (self.wanted_invest_env or self.optional_invest_env):
+            # 没有显式要求：按「攻略推荐 > 收藏/中间环境」处理
             super().handle_invest_environment()
             return
-        
+
         for _ in range(2):
             logger.info("正在识别投资环境...")
             result = self._detect_invest_env()
             if result != -1:
-                self.operator.click_point(0.25 * (result + 1), 0.27, tag="投资环境", trace=True)  # 根据投资环境的位置计算点击坐标，每个环境占屏幕宽度的25%
+                self.operator.click_point(0.25 * (result + 1), self.INVEST_ENV_CLICK_Y,
+                                          tag="投资环境", trace=True)  # 每个环境占屏幕宽度的25%
                 self.operator.click_img(IMG.ENSURE2, after_sleep=1, retry=3)
                 self.invest_env_satisfied = True
                 logger.info("投资环境符合要求，继续游戏...")
                 if 0 <= result < len(self._detected_env_names):
                     self._record_invest_environment(self._detected_env_names[result])
                 break
-            
+
             logger.info("投资环境不符合要求，尝试刷新...")
             refresh_box = self.operator.locate(CWIMG.INVEST_ENV_REFRESH)
             if refresh_box is not None:
                 self.operator.click_box(refresh_box, after_sleep=1)
+                continue
+            if self.wanted_invest_env:
+                logger.info("无法刷新，准备重开...")
+                self.reroll = True
             else:
-                if self.wanted_invest_env:
-                    logger.info("无法刷新，准备重开...")
-                    self.reroll = True
-                super().handle_invest_environment()
+                logger.info("软优先的投资环境未刷到，改用默认环境继续游戏...")
+                self._select_default_invest_environment()
+            break
 
     def handle_game_entered(self) -> bool:
         # 本轮是否刷到了符合要求的投资环境与奇遇伙伴；每次进入对局只判定一次
@@ -308,7 +360,8 @@ class RerollStart(CurrencyWars):
         # 从「继续进度」/准备阶段直接进入对局不会经过开局判定，此时必须重开。
         if not self.wanted_invest_strategies or self.invest_strategy_stage >= len(self.wanted_invest_strategies):
             unsatisfied = []
-            if (self.wanted_invest_env or self.optional_invest_env) and not invest_env_satisfied:
+            # 只有必选环境没刷到才重开；? 前缀的软优先环境刷不到就继续
+            if self.wanted_invest_env and not invest_env_satisfied:
                 unsatisfied.append("投资环境")
             if self.wanted_encounter_partners and not encounter_partner_satisfied:
                 unsatisfied.append("奇遇伙伴")
@@ -631,50 +684,33 @@ class RerollStart(CurrencyWars):
         for name in detected_names:
             for want in self.wanted_encounter_partners or []:
                 if want.match(name):
-                    logger.info(f"奇遇伙伴符合要求【{name}】(匹配: {want.value})")
+                    logger.info(f"奇遇伙伴符合要求【{name}】(必选匹配: {want.value})")
+                    return True
+            for opt in self.optional_encounter_partners or []:
+                if opt.match(name):
+                    logger.info(f"奇遇伙伴符合要求【{name}】(软优先匹配: {opt.value})")
                     return True
         return False
 
     def _detect_invest_env(self):
-        detected_invest_env = []
-
-        raw_results = self.operator.ocr(
-            from_x=self.INVEST_ENV_OCR_FROM_X,
-            from_y=self.INVEST_ENV_OCR_FROM_Y,
-            to_x=self.INVEST_ENV_OCR_TO_X,
-            to_y=self.INVEST_ENV_OCR_TO_Y,
-        )
-        # 边界处理：OCR识别失败/无结果
-        if not raw_results:  # 覆盖None和空列表两种情况
-            logger.warning("投资环境OCR识别失败：无识别结果")
+        """识别三个投资环境，返回符合要求的那个下标；都不符合返回 -1。"""
+        detected_invest_env = self._read_invest_environment_names()
+        if not detected_invest_env:
             return -1
 
-        # 解析OCR结果：过滤空字符串+去重，仅保留有效词缀
-        for item in raw_results:
-            # 提取并清洗词缀文本
-            affix_text = strutil.clean_text(str(item[1]))
-            detected_invest_env.append(affix_text)
-
-        # 日志输出识别到的词缀，便于调试
-        logger.info(f"识别到投资环境：{detected_invest_env}")
-        self._detected_env_names = detected_invest_env
-        
         # 优先检测必须的投资环境
-        assert self.wanted_invest_env is not None, "wanted_invest_env must be a list at this time"
         for i, env in enumerate(detected_invest_env):
-            # 使用匹配器匹配：通过 want.match 与识别到的env比较
-            for want in self.wanted_invest_env:
+            for want in self.wanted_invest_env or []:
                 if want.match(env):
                     logger.info(f"检测到必须的投资环境【{env}】(匹配: {want.value})")
                     return i
 
         # 如果没有必须的投资环境，检测可选的投资环境
-        if self.optional_invest_env:
-            for i, env in enumerate(detected_invest_env):
-                for opt in self.optional_invest_env:
-                    if opt.match(env):
-                        logger.info(f"检测到可选的投资环境【{env}】(匹配: {opt.value})")
-                        return i
+        for i, env in enumerate(detected_invest_env):
+            for opt in self.optional_invest_env or []:
+                if opt.match(env):
+                    logger.info(f"检测到可选的投资环境【{env}】(匹配: {opt.value})")
+                    return i
 
         # 既没有必须的投资环境，也没有可选的投资环境
         return -1
