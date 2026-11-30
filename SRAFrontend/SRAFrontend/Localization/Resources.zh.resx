@@ -1190,6 +1190,15 @@
     <data name="RunCountLabelText" xml:space="preserve">
         <value>运行次数</value>
     </data>
+    <data name="OpenStrategiesFolderText" xml:space="preserve">
+        <value>打开目录</value>
+    </data>
+    <data name="OpenStrategiesFolderTooltip" xml:space="preserve">
+        <value>打开攻略目录（后端 tasks/currency_wars/strategies）</value>
+    </data>
+    <data name="StrategiesFolderNotFoundError" xml:space="preserve">
+        <value>未找到攻略目录，请检查后端路径设置</value>
+    </data>
     <data name="AutoDetectLabelText" xml:space="preserve">
         <value>自动检测</value>
     </data>

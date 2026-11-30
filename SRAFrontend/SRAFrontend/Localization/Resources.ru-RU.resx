@@ -1194,6 +1194,15 @@
     <data name="RunCountLabelText" xml:space="preserve">
         <value>Число запусков</value>
     </data>
+    <data name="OpenStrategiesFolderText" xml:space="preserve">
+        <value>Открыть папку</value>
+    </data>
+    <data name="OpenStrategiesFolderTooltip" xml:space="preserve">
+        <value>Открыть папку стратегий (tasks/currency_wars/strategies бэкенда)</value>
+    </data>
+    <data name="StrategiesFolderNotFoundError" xml:space="preserve">
+        <value>Папка стратегий не найдена. Проверьте настройки пути к бэкенду.</value>
+    </data>
     <data name="AutoDetectLabelText" xml:space="preserve">
         <value>Автоматически</value>
     </data>

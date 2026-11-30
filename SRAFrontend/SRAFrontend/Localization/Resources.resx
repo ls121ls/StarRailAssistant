@@ -1194,6 +1194,15 @@ Please choose another folder.</value>
     <data name="RunCountLabelText" xml:space="preserve">
         <value>Run count</value>
     </data>
+    <data name="OpenStrategiesFolderText" xml:space="preserve">
+        <value>Open folder</value>
+    </data>
+    <data name="OpenStrategiesFolderTooltip" xml:space="preserve">
+        <value>Open the strategy folder (backend tasks/currency_wars/strategies)</value>
+    </data>
+    <data name="StrategiesFolderNotFoundError" xml:space="preserve">
+        <value>Strategy folder not found. Check the backend path settings.</value>
+    </data>
     <data name="AutoDetectLabelText" xml:space="preserve">
         <value>Auto-detect</value>
     </data>

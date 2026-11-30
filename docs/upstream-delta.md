@@ -32,7 +32,17 @@
 | 生成文件不手改 | `SRACore/models/*.py`、`SRACore/localization/resources_*.json`、`terms.zh-cn.json` 由 `npm run modelgen` / `npm run pyl10nc` 生成，改 C# 或 TOML 后重新生成 |
 | 每项可独立验证 | 每个功能都对应测试文件或用例，重建一项就跑一项，不要最后一起跑 |
 
-### 1.3 重建流程
+### 1.3 维护约定
+
+**每次新增/修改本地功能，必须同步更新本文档**，否则下次合并时无法判断哪些是本地补充：
+
+1. §2 总览表加一行（编号 `F27`、`F28`… 顺延）
+2. §3 加对应小节：目的、涉及文件与符号、关键常量/坐标、实现要点、验收方式
+3. §4 文件级索引给相关文件补上功能编号（新增文件加入 §4.1，改上游文件加入 §4.2）
+4. §5 重建顺序放到合适的步骤；有依赖关系时在末尾注明
+5. 有新增测试就补进 §6，有踩坑就补进 §7
+
+### 1.4 重建流程
 
 ```bash
 # 1. 以最新上游建立干净分支
@@ -87,6 +97,7 @@ dotnet build SRAFrontend/SRAFrontend.sln -c Debug
 | F23 | 攻略 JSON 数据（18 份） | 数据 | `tasks/currency_wars/strategies/` | 直接拷贝 |
 | F24 | 本地测试集（6 个） | 测试 | `tests/test_currency_wars_*` 等 | 直接拷贝 |
 | F25 | 遗留模板 `equipment_recommend.png` | 资源 | `resources/img/currency_wars/` | 可删 |
+| F26 | 攻略目录快捷打开 | 前端 | `TaskPageViewModel.cs`、`CosmicStrife.axaml`、`Resources.*` | 体验 |
 
 ---
 
@@ -774,6 +785,65 @@ rm -f tasks/currency_wars/strategies/template2.json tasks/currency_wars/strategi
 
 ---
 
+### F26 攻略目录快捷打开
+
+**目的**：在「运行次数」右侧提供一个「打开目录」按钮，直接打开后端读取攻略的
+`tasks/currency_wars/strategies`，省去手工找路径；编辑/替换 JSON 后点「刷新」即可。
+
+**`TaskPageViewModel.cs`**
+
+```csharp
+[RelayCommand]
+private void OpenStrategiesFolder()
+{
+    var path = ResolveStrategiesDirectory();
+    if (path is null)
+    {
+        _commonModel.ShowErrorToast(Resources.OpenFailedError, Resources.StrategiesFolderNotFoundError);
+        return;
+    }
+    _commonModel.OpenFolderInExplorer(path);
+}
+```
+
+- 构造函数新增 `SettingsService` 依赖（`AddSingleton`，DI 已注册），用于拿自定义后端工作目录
+- `ResolveStrategiesDirectory()` 按后端读取攻略的顺序定位，命中第一个存在 `tasks/currency_wars/strategies` 的根：
+  1. `Settings.Advanced.CustomBackendWorkingDirectory`（开发者模式自定义后端的工作目录，即后端进程根）
+  2. `Environment.CurrentDirectory`
+  3. `DataPath.AppRoot`（发布包：`SRA.exe` 同级）
+  4. 从 `DataPath.AppRoot` 逐级向上回溯（开发时输出在 `bin/Debug/net10.0`，需回溯到仓库根）
+- 打开目录复用 `CommonModel.OpenFolderInExplorer`，Windows/macOS/Linux 分支与错误提示都已有
+
+> 路径不要硬编码仓库绝对路径：发布包和开发布局不同，硬编码在别人机器或发布版上必然失效。
+
+**`CosmicStrife.axaml`（运行次数行）**
+
+```xml
+<StackPanel Orientation="Horizontal" Spacing="10">
+    <Label><x:Static Member="lang:Resources.RunCountLabelText" /></Label>
+    <NumericUpDown ... />
+    <Button Command="{Binding OpenStrategiesFolderCommand}"
+            Content="{x:Static lang:Resources.OpenStrategiesFolderText}"
+            ToolTip.Tip="{x:Static lang:Resources.OpenStrategiesFolderTooltip}" />
+</StackPanel>
+```
+
+**资源键（三个 resx + `Resources.Designer.cs` 各一份）**
+
+| 键 | zh | en | ru |
+|---|---|---|---|
+| `OpenStrategiesFolderText` | 打开目录 | Open folder | Открыть папку |
+| `OpenStrategiesFolderTooltip` | 打开攻略目录（后端 tasks/currency_wars/strategies） | Open the strategy folder (backend tasks/currency_wars/strategies) | Открыть папку стратегий (tasks/currency_wars/strategies бэкенда) |
+| `StrategiesFolderNotFoundError` | 未找到攻略目录，请检查后端路径设置 | Strategy folder not found. Check the backend path settings. | Папка стратегий не найдена. Проверьте настройки пути к бэкенду. |
+
+**验收**：开发者模式自定义后端工作目录指向仓库根时，点击按钮打开
+`<仓库根>/tasks/currency_wars/strategies`；把后端切换到内置运行时（发布布局）后，
+打开 `<AppRoot>/tasks/currency_wars/strategies`；两者都不存在时提示「未找到攻略目录」。
+
+**对应测试**：`tests/test_russian_localization.py`（三语键集合一致），编译期由 `Resources.Designer.cs` 保证键存在
+
+---
+
 ## 4. 文件级索引
 
 ### 4.1 本地新增（上游没有）
@@ -835,9 +905,9 @@ tests/test_cw_shopping_ocr.py
 | `tasks/currency_wars/characters.py` | F12（`equip_count`、阿哈 4 费） |
 | `SRAFrontend/SRAFrontend/Models/Strategy.cs` | F01/F14 |
 | `SRAFrontend/SRAFrontend/Models/TasksConfig.cs` | F14（两个 Auto 字段） |
-| `SRAFrontend/SRAFrontend.Desktop/ViewModels/TaskPageViewModel.cs` | F14 |
-| `SRAFrontend/SRAFrontend.Desktop/Views/TaskViews/CosmicStrife.axaml` | F14/F15 |
-| `SRAFrontend/SRAFrontend/Localization/Resources*` | F15 |
+| `SRAFrontend/SRAFrontend.Desktop/ViewModels/TaskPageViewModel.cs` | F14/F26 |
+| `SRAFrontend/SRAFrontend.Desktop/Views/TaskViews/CosmicStrife.axaml` | F14/F15/F26 |
+| `SRAFrontend/SRAFrontend/Localization/Resources*` | F15/F26 |
 | `SRAFrontend/SRAFrontend.Desktop/ViewModels/HomePageViewModel.cs` | F16 |
 | `SRAFrontend/SRAFrontend.Desktop/Views/HomePageView.axaml(.cs)` | F16 |
 | `SRAFrontend/SRAFrontend.Desktop/ViewModels/MainWindowViewModel.cs` | F16 |
@@ -877,7 +947,7 @@ tasks/currency_wars/strategies/template3.json
 3. **投资链路**：F02（语法）→ F05（环境）→ F01（推荐注入）→ F03（继续打完整局）
 4. **停止与告警**：F06（3-7 停止）→ F07（看门狗）→ F18（邮件）
 5. **分发层**：F13（参数与注入顺序）
-6. **前端**：F14（模型 + ViewModel）→ F15（提示/资源）→ `npm run modelgen`
+6. **前端**：F14（模型 + ViewModel）→ F15（提示/资源）→ F26（目录按钮）→ `npm run modelgen`
 7. **启动与 UI**：F17、F16
 8. **扩展**：F19 → F20 → F21
 9. **工具与文档**：F22、README
@@ -968,3 +1038,13 @@ dotnet build SRAFrontend/SRAFrontend.sln -c Debug
 
 10. **`template2.json` / `template3.json` 是上游旧格式**
     本地已删除。上游若继续更新这两个文件，重建时仍不要恢复（新语法见 F02）。
+
+11. **前端新增资源键要改四个文件**
+    `Resources.resx`、`Resources.zh.resx`、`Resources.ru-RU.resx` 各加一条，
+    再在 `Resources.Designer.cs` 补同名属性。AXAML 里用
+    `{x:Static lang:Resources.XXX}` 是编译期解析，漏了 Designer 属性会直接编译失败。
+    三语键集合必须一致（`tests/test_russian_localization.py` 会校验）。
+
+12. **攻略目录不要硬编码绝对路径**
+    发布包根目录与开发输出目录（`bin/Debug/net10.0`）不同。F26 按
+    「自定义后端工作目录 → 当前目录 → 程序根目录 → 逐级回溯」定位，重建时保持这个顺序。

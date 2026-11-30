@@ -3485,6 +3485,33 @@ namespace SRAFrontend.Localization {
         }
         
         /// <summary>
+        ///   Looks up a localized string similar to Open folder.
+        /// </summary>
+        public static string OpenStrategiesFolderText {
+            get {
+                return ResourceManager.GetString("OpenStrategiesFolderText", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Open the strategy folder (backend tasks/currency_wars/strategies).
+        /// </summary>
+        public static string OpenStrategiesFolderTooltip {
+            get {
+                return ResourceManager.GetString("OpenStrategiesFolderTooltip", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Strategy folder not found. Check the backend path settings.
+        /// </summary>
+        public static string StrategiesFolderNotFoundError {
+            get {
+                return ResourceManager.GetString("StrategiesFolderNotFoundError", resourceCulture);
+            }
+        }
+        
+        /// <summary>
         ///   Looks up a localized string similar to Open.
         /// </summary>
         public static string OpenText {

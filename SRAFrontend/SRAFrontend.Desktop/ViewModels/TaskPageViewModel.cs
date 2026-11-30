@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Avalonia.Platform.Storage;
@@ -23,6 +25,7 @@ public partial class TaskPageViewModel : PageViewModel
     private readonly CacheService _cacheService;
     private readonly CommonModel _commonModel;
     private readonly ConfigService _configService;
+    private readonly SettingsService _settingsService;
 
     private bool _isAccountTextBoxFocused;
     private TpTask[] _tpTasks = [];
@@ -33,12 +36,14 @@ public partial class TaskPageViewModel : PageViewModel
         ConfigService configService,
         CacheService cacheService,
         IBackendService backendService,
+        SettingsService settingsService,
         CommandPaletteService commandPaletteService) : base(
         PageName.Task, "\uE1BC")
     {
         ControlPanelViewModel = controlPanelViewModel;
         _commonModel = commonModel;
         _configService = configService;
+        _settingsService = settingsService;
         _cacheService = cacheService;
         _backendService = backendService;
         CurrentConfig = _configService.TasksConfig!;
@@ -400,6 +405,51 @@ public partial class TaskPageViewModel : PageViewModel
         catch (Exception ex)
         {
             _commonModel.ShowErrorToast(Resources.StrategyImportFailedError, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 打开攻略目录，方便直接编辑/替换 JSON。目录归属后端，这里按后端读取攻略的顺序定位：
+    /// 自定义后端工作目录 → 程序当前目录 → 程序根目录 → 逐级向上回溯（开发时在 bin/Debug 下）。
+    /// </summary>
+    [RelayCommand]
+    private void OpenStrategiesFolder()
+    {
+        var path = ResolveStrategiesDirectory();
+        if (path is null)
+        {
+            _commonModel.ShowErrorToast(Resources.OpenFailedError, Resources.StrategiesFolderNotFoundError);
+            return;
+        }
+
+        _commonModel.OpenFolderInExplorer(path);
+    }
+
+    private string? ResolveStrategiesDirectory()
+    {
+        foreach (var root in EnumerateBackendRoots())
+        {
+            if (string.IsNullOrWhiteSpace(root)) continue;
+            var candidate = Path.Combine(root, "tasks", "currency_wars", "strategies");
+            if (Directory.Exists(candidate)) return candidate;
+        }
+
+        return null;
+    }
+
+    private IEnumerable<string> EnumerateBackendRoots()
+    {
+        // 自定义后端的工作目录就是后端进程的根，优先按它定位
+        var customWorkingDirectory = _settingsService.Settings.Advanced.CustomBackendWorkingDirectory;
+        if (!string.IsNullOrWhiteSpace(customWorkingDirectory)) yield return customWorkingDirectory;
+        yield return Environment.CurrentDirectory;
+        yield return DataPath.AppRoot;
+
+        var directory = new DirectoryInfo(DataPath.AppRoot);
+        while (directory?.Parent is { } parent)
+        {
+            directory = parent;
+            yield return directory.FullName;
         }
     }
 
