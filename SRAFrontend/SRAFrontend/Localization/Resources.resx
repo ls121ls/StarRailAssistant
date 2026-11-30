@@ -22,6 +22,15 @@
     <data name="ConsoleText" xml:space="preserve">
         <value>Console</value>
     </data>
+    <data name="ConsoleLogTabText" xml:space="preserve">
+        <value>Logs</value>
+    </data>
+    <data name="ConsoleStdoutTabText" xml:space="preserve">
+        <value>Standard output</value>
+    </data>
+    <data name="ConsoleCommandPaletteHintText" xml:space="preserve">
+        <value>Press Ctrl+Shift+P to open the command palette; prefix a command with > to run it on the backend.</value>
+    </data>
     <data name="AdvanceText" xml:space="preserve">
         <value>Advance</value>
     </data>
@@ -276,6 +285,18 @@
     </data>
     <data name="CloudGameText" xml:space="preserve">
         <value>Use StarRail Cloud Game (Experimental)</value>
+    </data>
+    <data name="CloudGameBrowserText" xml:space="preserve">
+        <value>Browser</value>
+    </data>
+    <data name="CloudGameBrowserPathText" xml:space="preserve">
+        <value>Browser executable path</value>
+    </data>
+    <data name="CloudGameHeadlessText" xml:space="preserve">
+        <value>Browser headless mode</value>
+    </data>
+    <data name="CloudGameMuteAudioText" xml:space="preserve">
+        <value>Browser mute audio</value>
     </data>
     <data name="EnableOverlayText" xml:space="preserve">
         <value>Enable Overlay</value>
@@ -1252,7 +1273,16 @@ Please choose another folder.</value>
         <value>No matching commands</value>
     </data>
     <data name="CommandPalettePlaceholder" xml:space="preserve">
-        <value>Search commands...</value>
+        <value>Search commands, > to run backend commands</value>
+    </data>
+    <data name="CommandPaletteCommandFailedError" xml:space="preserve">
+        <value>Command failed</value>
+    </data>
+    <data name="CommandPaletteEmptyCommandError" xml:space="preserve">
+        <value>Enter a command to run</value>
+    </data>
+    <data name="CommandPaletteHistoryText" xml:space="preserve">
+        <value>History</value>
     </data>
     <data name="DeveloperScreenshotText" xml:space="preserve">
         <value>Developer: capture game screenshot</value>
@@ -1574,6 +1604,15 @@ Please choose another folder.</value>
     </data>
     <data name="LaunchWaitTimeText" xml:space="preserve">
         <value>Launch wait time (s)</value>
+    </data>
+    <data name="LoginMethodText" xml:space="preserve">
+        <value>Login method</value>
+    </data>
+    <data name="LoginMethodPasswordText" xml:space="preserve">
+        <value>Account &amp; password</value>
+    </data>
+    <data name="LoginMethodQrcodeText" xml:space="preserve">
+        <value>QR code (cloud game)</value>
     </data>
     <data name="AutoLoginText" xml:space="preserve">
         <value>Auto login</value>

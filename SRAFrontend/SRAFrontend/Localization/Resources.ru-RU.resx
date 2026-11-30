@@ -22,6 +22,15 @@
   <data name="ConsoleText" xml:space="preserve">
     <value>Консоль</value>
   </data>
+  <data name="ConsoleLogTabText" xml:space="preserve">
+    <value>Журнал</value>
+  </data>
+  <data name="ConsoleStdoutTabText" xml:space="preserve">
+    <value>Стандартный вывод</value>
+  </data>
+  <data name="ConsoleCommandPaletteHintText" xml:space="preserve">
+    <value>Нажмите Ctrl+Shift+P, чтобы открыть палитру команд; начните команду с &gt;, чтобы выполнить её на бэкенде.</value>
+  </data>
   <data name="AdvanceText" xml:space="preserve">
     <value>Дополнительно</value>
   </data>
@@ -276,6 +285,18 @@
   </data>
   <data name="CloudGameText" xml:space="preserve">
     <value>Облачная версия игры (экспериментально)</value>
+  </data>
+  <data name="CloudGameBrowserText" xml:space="preserve">
+    <value>Браузер</value>
+  </data>
+  <data name="CloudGameBrowserPathText" xml:space="preserve">
+    <value>Путь к исполняемому файлу браузера</value>
+  </data>
+  <data name="CloudGameHeadlessText" xml:space="preserve">
+    <value>Безголовый режим браузера</value>
+  </data>
+  <data name="CloudGameMuteAudioText" xml:space="preserve">
+    <value>Без звука в браузере</value>
   </data>
   <data name="EnableOverlayText" xml:space="preserve">
     <value>Оверлей</value>
@@ -1252,7 +1273,16 @@
         <value>Команды не найдены</value>
     </data>
     <data name="CommandPalettePlaceholder" xml:space="preserve">
-        <value>Поиск команд...</value>
+        <value>Поиск команд, &gt; — команды бэкенда</value>
+    </data>
+    <data name="CommandPaletteCommandFailedError" xml:space="preserve">
+        <value>Не удалось выполнить команду</value>
+    </data>
+    <data name="CommandPaletteEmptyCommandError" xml:space="preserve">
+        <value>Введите команду для выполнения</value>
+    </data>
+    <data name="CommandPaletteHistoryText" xml:space="preserve">
+        <value>История</value>
     </data>
     <data name="DeveloperScreenshotText" xml:space="preserve">
         <value>Разработчик: снимок экрана игры</value>
@@ -1574,6 +1604,15 @@
     </data>
     <data name="LaunchWaitTimeText" xml:space="preserve">
         <value>Ожидание запуска (с)</value>
+    </data>
+    <data name="LoginMethodText" xml:space="preserve">
+        <value>Способ входа</value>
+    </data>
+    <data name="LoginMethodPasswordText" xml:space="preserve">
+        <value>Логин и пароль</value>
+    </data>
+    <data name="LoginMethodQrcodeText" xml:space="preserve">
+        <value>QR-код (облачная игра)</value>
     </data>
     <data name="AutoLoginText" xml:space="preserve">
         <value>Автовход</value>
