@@ -1,0 +1,970 @@
+# 本仓库相对上游的功能差异与重建指南
+
+> **用途**：本仓库以 `upstream/main`（Shasnow/StarRailAssistant）为主干，只做补充实现。
+> 如果后续合并上游时冲突过多、难以逐块解决，可以**丢弃本地实现、整体对齐上游**，
+> 再按本文档逐项重做这些功能。
+>
+> **基准**
+>
+> - 上游：`upstream/main @ ffcef80`（`v2.28.0-beta.3`）
+> - 本地：`c359922`（2026-11-30，含上游 v2.28.0-beta.3）
+> - 生成方式：`git diff upstream/main` / 方法级 AST 对比
+>
+> **维护**：每次合并上游后，重新跑一遍第 4 节的差异清单，增删功能项。
+
+---
+
+## 1. 使用说明
+
+### 1.1 什么时候用
+
+- 合并上游时同一文件出现大量冲突（例如上游重写了 `CurrencyWars.py` / `RerollStart.py` 的整个流程）
+- 上游重构后本地补丁大面积失效，逐块 merge 的成本高于重做
+- 需要判断「某个行为是上游原本就有，还是本仓库改的」
+
+### 1.2 重建原则
+
+| 原则 | 说明 |
+|---|---|
+| 上游优先 | 同一函数上游有改动时，先整体取上游版本，再把本地逻辑以**覆写方法 / 末尾追加钩子**的方式挂回去，不要反过来用本地整段覆盖上游 |
+| 不删除上游能力 | 本地新增的方法可以丢，但上游的方法、常量、模板不能被本地实现挤掉（见 §7 的 `_equipment_others_available`） |
+| 数据与代码分离 | 攻略 JSON、策略名单、术语表属于数据，重建时直接拷贝，不需要重新推导 |
+| 生成文件不手改 | `SRACore/models/*.py`、`SRACore/localization/resources_*.json`、`terms.zh-cn.json` 由 `npm run modelgen` / `npm run pyl10nc` 生成，改 C# 或 TOML 后重新生成 |
+| 每项可独立验证 | 每个功能都对应测试文件或用例，重建一项就跑一项，不要最后一起跑 |
+
+### 1.3 重建流程
+
+```bash
+# 1. 以最新上游建立干净分支
+git fetch upstream
+git checkout -B rebuild upstream/main
+
+# 2. 按 §5 的顺序重做功能（数据类功能可直接 checkout 旧文件）
+git checkout <old-commit> -- tasks/currency_wars/strategies/
+git checkout <old-commit> -- tasks/currency_wars/invest_cards.py \
+    tasks/currency_wars/shared_constants.py \
+    SRACore/notification/alerts.py
+
+# 3. 前端：改完 C# 模型必须重新生成 Python 模型
+npm run modelgen
+npm run pyl10nc
+
+# 4. 验证
+.venv/Scripts/python.exe -m pytest tests/ -q
+dotnet build SRAFrontend/SRAFrontend.sln -c Debug
+```
+
+`<old-commit>` 用重建前的最后一个正常提交（当前为 `c359922`）。
+
+---
+
+## 2. 差异总览
+
+| 编号 | 功能 | 类型 | 主要文件 | 可丢弃性 |
+|---|---|---|---|---|
+| F01 | 攻略推荐的投资环境/策略/伙伴自动注入 | 后端 | `CurrencyWars.py`、`RerollStart.py`、`CosmicStrifeTask.py` | 核心，必须重做 |
+| F02 | `?` 软优先与 `\|` 同阶段候选语法 | 后端 | `invest_cards.py`、`RerollStart.py`、`CurrencyWars.py` | 核心 |
+| F03 | 刷到理想开局后继续打完整局 | 后端 | `RerollStart.py` | 核心（行为变更） |
+| F04 | 投资策略卡危害判断与安全兜底 | 后端 | `shared_constants.py`、`invest_cards.py` | 核心 |
+| F05 | 投资环境按攻略推荐挑选 | 后端 | `CurrencyWars.py`、`RerollStart.py` | 核心 |
+| F06 | 3-7 最终关前停止并邮件汇报 | 后端 | `CurrencyWars.py` | 可配置 |
+| F07 | 无人值守看门狗（四类告警） | 后端 | `CurrencyWars.py`、`alerts.py` | 建议保留 |
+| F08 | 「挑战失败」界面识别 | 后端 | `CurrencyWars.py` | 建议保留 |
+| F09 | 启动时战斗等待 / 继续进度 | 后端 | `CurrencyWars.py` | 建议保留 |
+| F10 | 商店按槽位下标购买 | 后端 | `CurrencyWars.py` | 修复类 |
+| F11 | 金币/人口识别兜底 | 后端 | `CurrencyWars.py` | 修复类 |
+| F12 | 角色扫描与装备计数 | 后端 | `CurrencyWars.py`、`characters.py` | 修复类 |
+| F13 | 分发层参数与攻略注入 | 后端 | `CosmicStrifeTask.py` | 核心 |
+| F14 | 前端攻略切换联动 + 快照字段 | 前端 | `TaskPageViewModel.cs`、`TasksConfig.cs`、`Strategy.cs` | 核心 |
+| F15 | 投资策略输入提示与本地化 | 前端 | `CosmicStrife.axaml`、`Resources.*.resx` | 体验 |
+| F16 | 首页/主窗口精简 | 前端 | `HomePage*`、`MainWindow*` | 可丢弃 |
+| F17 | 启动健壮性（错误落盘/不提权/路径回退） | 后端 | `main.py`、`SRACore/__main__.py`、`StartGameTask.py`、启动脚本 | 建议保留 |
+| F18 | 邮件通知补强 | 后端 | `alerts.py`、`email.py`、`task_process.py` | 建议保留 |
+| F19 | cw_plus 投资策略优先 | 扩展 | `cw_plus/CurrencyWars.py`、`policy.py` | 按需 |
+| F20 | cw_plus 装备节点与淘金客 | 扩展 | `equipment_policy.py`、`economy.py` | 按需 |
+| F21 | cw_plus 多语言与配置文案 | 扩展 | `__init__.py`、`locales/*` | 按需 |
+| F22 | BWIKI/米游社数据脚本 | 工具 | `scripts/currency_war_*.py` | 可丢弃 |
+| F23 | 攻略 JSON 数据（18 份） | 数据 | `tasks/currency_wars/strategies/` | 直接拷贝 |
+| F24 | 本地测试集（6 个） | 测试 | `tests/test_currency_wars_*` 等 | 直接拷贝 |
+| F25 | 遗留模板 `equipment_recommend.png` | 资源 | `resources/img/currency_wars/` | 可删 |
+
+---
+
+## 3. 功能清单
+
+### F01 攻略推荐的投资环境 / 策略 / 伙伴自动注入
+
+**目的**：选哪份攻略，就按该攻略 JSON 的 `recommend_environments` / `recommend_invest_strategies` /
+`recommend_encounter_partners` 带入配置，且**不强制刷开局**（只影响三选一优先挑选）。
+
+**策略 JSON 字段**
+
+```json
+{
+  "recommend_environments": ["?联席决策", "?成功经验"],
+  "recommend_invest_strategies": "固定理财+;高端人才投资;定期福利",
+  "recommend_encounter_partners": "砂金 叽米"
+}
+```
+
+- `recommend_environments`：数组或字符串；`?` 前缀表示软优先
+- `recommend_invest_strategies`：分号分隔，越靠左优先级越高
+- `recommend_encounter_partners`：空格分隔，`?` 软优先
+
+**后端实现**
+
+1. `CurrencyWars.load_strategy()`
+   - 读取上述三个字段，存到 `self.recommend_environments`、`self.recommend_invest_strategies`、
+     `self.recommend_encounter_partners`
+   - 用 `_parse_recommendations(value, separator)` 拆分：支持字符串/数组、去空白、去重、保留 `?`
+   - 用 `_environment_matchers()` 构造环境匹配器
+2. `RerollStart.apply_strategy_env_recommendations()`
+   - 前端已显式配置（`wanted_invest_env` / `optional_invest_env` 非空）→ 优先前端
+   - 但若配置内容与攻略推荐**完全一致**（`_configured_env_names()` 比较），说明是旧前端自动带入，
+     降级为软优先：`set_invest_env("?名1 ?名2 ...")`
+   - 完全没配置 → 直接用推荐（软优先）
+3. `RerollStart.apply_strategy_recommendations(configured)`
+   - 用 `build_priority_matcher()` 合并推荐表（过滤清场卡）
+   - 已配置且与推荐一致 → 清空 `wanted_invest_strategies`，只留 `recommended_strategy_matcher`（软优先）
+   - 已配置且不同 → 保留显式配置（必选/软优先按配置）
+   - 未配置 → 只设 `recommended_strategy_matcher`
+4. `RerollStart.apply_strategy_partner_recommendations()`
+   - 未配置奇遇伙伴时，`set_encounter_partner(recommended)`
+5. `CosmicStrifeTask.run()` 在 `set_invest_env` / `set_invest_strategy` / `set_encounter_partner`
+   **之后**依次调用上述三个方法（顺序不能乱：先设显式配置，再让推荐兜底）
+
+**前端实现**：见 F14。
+
+**验收**
+
+- 选一份带 `recommend_*` 的攻略，切换后输入框立即变成该攻略的推荐值
+- 手改过输入框后，切换攻略仍会覆盖（`force: true`）
+- 重启界面（攻略来自缓存、不触发刷新）时，旧版残留值会被对齐到当前攻略
+
+**对应测试**：`tests/test_currency_wars_invest_strategy.py`
+
+---
+
+### F02 `?` 软优先与 `|` 同阶段候选语法
+
+**目的**：把「必须刷到否则重开」和「优先挑、刷不到就算」区分开；同一阶段支持多个候选。
+
+**语法**
+
+| 写法 | 含义 |
+|---|---|
+| `策略A` | 阶段必选，刷不到按兜底继续（F03 后不再重开） |
+| `?策略A` | 软优先，只影响三选一挑选 |
+| `策略A\|策略B` | 同阶段候选，命中任意一张即可，越靠左越优先 |
+| `?A\|?B` | 整个阶段软优先（所有候选都带 `?` 时） |
+| `A;B` | 分号分阶段：阶段 1 要 A，阶段 2 要 B |
+| `;B` | 阶段 1 无要求，阶段 2 要 B |
+
+**实现要点**
+
+1. `RerollStart.set_invest_strategy()`
+   - 按 `;` / `；` 切阶段，末尾空阶段 `pop()` 掉
+   - 用 `[|｜]` 拆候选，判断 `soft = 所有候选都以 ?/？ 开头`
+   - `re.sub(r"(^|[|｜])\s*[?？]", r"\1", stage)` 去掉前缀问号，避免进入卡名匹配
+   - 每个候选都过一遍 `investment_risk()`，`== 2`（清空/替换阵容）只告警不删除（显式配置尊重用户）
+   - `soft` → 只设 `recommended_strategy_matcher`，不设 `wanted_invest_strategies`
+   - 非 soft → 设 `wanted_invest_strategies`，同时把 `PriorityMatcher` 留给开局后的三选一
+2. `RerollStart.set_invest_env()` / `CurrencyWars.set_invest_env()`
+   - 空格分隔；`?` 前缀进 `optional_invest_env`，无前缀进 `wanted_invest_env`
+3. `invest_cards.PriorityMatcher`
+   - `SEPARATOR = [|｜]`；`priority(text)` 返回命中的候选下标（越小越优先），未命中 `None`
+   - 匹配时去掉卡名末尾的 `!！?？`（OCR 常漏叹号）
+4. `invest_cards.build_priority_matcher(names)`
+   - 逐张判定 `investment_risk`，`== 2` 的从候选中剔除并告警（推荐表可自动过滤）
+   - 全被剔除时返回 `None`
+
+**验收**
+
+- `?A|?B` 不触发重开，只在三选一时优先选 A 再 B
+- `A|B` 命中任意一张算满足
+- 清场卡即使写进推荐表也不会被选中
+
+**对应测试**：`test_currency_wars_invest_strategy.py`（软优先 / 降级 / 候选优先级）
+
+---
+
+### F03 刷到理想开局后继续打完整局
+
+**目的**：上游 `RerollStart` 的目标是「刷到就停」。本地改为「刷到后按攻略把这一局打完」，
+以便一局同时完成刷开局与正式对局。
+
+**上游行为（需要知道差异点）**
+
+- `handle_game_entered()` 达标后 `is_running = False`
+- `handle_invest_strategy()` 里必选策略没刷到 → `default_invest_strategy_handler()` 直接
+  `abort_and_return()` 重开
+- `handle_ending()` 是空实现（刷开局不结算）
+- `should_continue_next_round()` 不存在
+
+**本地行为**
+
+| 位置 | 本地实现 |
+|---|---|
+| `__init__` | 新增 `self.opening_satisfied = False` |
+| `_mark_opening_satisfied()` | 置位并记录日志「转为按攻略继续对局」 |
+| `handle_game_entered()` | 达标后不停止，`_mark_opening_satisfied()` 并返回 `True` 继续 |
+| `handle_invest_strategy()` | 已达标 → `_pick_recommended_strategy()` 优先；未命中走 `super()` 安全选卡，**不重开** |
+| `_select_invest_strategy()` | 上游「识别→刷新→命中选中」逻辑抽成方法，保留 3 次刷新 |
+| `_continue_with_default_strategy()` | 未刷到要求时的统一出口：记录原因、按收藏/中间卡继续 |
+| `_record_fallback_strategy()` | 兜底选卡后记录实际选中的卡名（邮件摘要用） |
+| `handle_ending()` | `opening_satisfied` 为 False 时保持原样（不结算）；True 时 `super().handle_ending()` |
+| `should_continue_next_round()` | `return not self.opening_satisfied`（打完目标局不再开下一局） |
+
+**注意**
+
+- `handle_game_entered()` 重写了上游且**不调用 `super()`**，因此刷开局模式下整局不会粘贴攻略码。
+  这是上游原有行为；如果希望开局达成后补一次 `super().handle_game_entered()`，需要单独确认，
+  不要默认加（会改变战斗前流程）。
+
+**对应测试**：`test_currency_wars_invest_strategy.py`、`test_currency_wars_ending_parity.py`
+
+---
+
+### F04 投资策略卡危害判断与安全兜底
+
+**目的**：货币战争的投资策略里有三类卡——安全卡、会清空/替换阵容的卡（risk=2）、会大幅换人的卡（risk=1）。
+自动选择必须优先安全卡，收藏卡只在自身安全时沿用。
+
+**`tasks/currency_wars/shared_constants.py`（本地新增，主任务与 cw_plus 共用）**
+
+```python
+EQUIPMENT_ROUNDS = frozenset({(1, 4), (1, 9), (2, 4), (2, 7), (3, 4), (3, 7)})
+INVEST_CARD_CENTERS = ((0.27, 0.30), (0.50, 0.30), (0.73, 0.30))
+INVEST_CARDS_ROI = (0.05, 0.10, 0.95, 0.62)
+INVEST_STRATEGY_REFRESH_TIMES = 3
+INVEST_COLUMN_ORDER = (1, 0, 2)          # 中、左、右
+```
+
+- `FIELD_REPLACING_INVESTMENTS`：清空阵容的卡（risk=2）
+- `ROSTER_CHURN_INVESTMENTS`：大幅换人的卡（risk=1）
+- `investment_risk(text)`：2 / 1 / 0
+- `invest_column_of(center_x, width)`：按 x 坐标判断列
+- `least_harmful_invest_column(titles)`：全都不安全时选危害最低的一列
+
+**`tasks/currency_wars/invest_cards.py`（本地新增）**
+
+| 函数 | 作用 |
+|---|---|
+| `PriorityMatcher` / `build_priority_matcher` | 推荐表匹配（见 F02） |
+| `pick_recommended_column` | 按推荐表挑列，跳过 risk>=2 |
+| `refresh_unmatched_invest_card` | 刷新未命中的卡，优先刷危害最高的一张 |
+| `read_invest_cards` | OCR 三张卡，返回 `(titles, boxes, risk_by_column)` |
+| `select_invest_column` | 安全卡优先；收藏卡仅自身安全时沿用；否则中间卡 |
+| `refresh_blocked_invest_card` | 三张都危险时刷新危害最高的一张，兜底卡不动 |
+
+**主任务接入**
+
+- `CurrencyWars._read_invest_cards()` → `read_invest_cards(self.operator)`
+- `_select_invest_strategy_card()` → `select_invest_column(...)`
+- `_refresh_invest_card()` → `refresh_blocked_invest_card(...)`
+- `_try_select_recommended_invest_card()`：最多 `INVEST_STRATEGY_REFRESH_TIMES + 1` 轮
+  「识别 → 推荐命中就点 → 否则刷新一张」
+- `handle_invest_strategy()`：推荐优先，未命中走安全度兜底，**兜底路径也要 `_record_invest_strategy`**
+
+**对应测试**：`test_currency_wars_invest_strategy.py`
+
+---
+
+### F05 投资环境按攻略推荐挑选
+
+**目的**：投资环境（三选一）优先选攻略推荐，其次收藏/中间。
+
+**常量**
+
+```python
+INVEST_ENV_OCR_FROM_X = 0.122
+INVEST_ENV_OCR_FROM_Y = 0.333
+INVEST_ENV_OCR_TO_X   = 0.885
+INVEST_ENV_OCR_TO_Y   = 0.380
+INVEST_ENV_CLICK_Y    = 0.27    # 环境卡片的点击高度
+```
+
+**流程（`CurrencyWars.handle_invest_environment`）**
+
+1. `_try_select_recommended_environment()`
+   - OCR 三个环境名 → `_read_invest_environment_names()`
+   - 用 `_environment_matchers()`：有显式配置就用显式（必选 + 软优先），没有显式才用攻略推荐
+   - 命中 → 点 `(0.25 * (index + 1), INVEST_ENV_CLICK_Y)` → 确认
+   - 未命中 → 刷新一次（`CWIMG.INVEST_ENV_REFRESH`），仍未命中返回 False
+2. 失败后 `_select_default_invest_environment()`：收藏环境，否则点中间；再确认
+3. 选中后 `_record_invest_environment(name)` 记录到本局摘要
+
+**`RerollStart.handle_invest_environment`**
+
+- 无显式要求 → `super()`（走上面的推荐流程）
+- 有显式要求 → 循环 2 次识别；命中即选；软优先环境刷不到 → `_select_default_invest_environment()`
+- 必选环境刷不到且无刷新 → `self.reroll = True`（保持上游的「重开」语义）
+
+**对应测试**：`test_currency_wars_invest_strategy.py`
+
+---
+
+### F06 3-7 最终关前停止并邮件汇报
+
+**目的**：默认在第三位面最后一个关卡（3-7 首领）备战阶段停止任务，把游戏留在备战界面，
+并邮件汇报本局已选的投资环境与投资策略，便于人工接手。
+
+**常量**
+
+```python
+FINAL_STAGE_ROUND = (3, 7)
+STOP_BEFORE_FINAL_STAGE = True     # 需要全程托管时改 False
+```
+
+**实现**
+
+1. `_read_preparation_round()`：OCR 左上角「备战阶段 X-Y」
+   - ROI 1：`(0.105, 0.02, 0.18, 0.135)`
+   - ROI 2：`(0.205, 0.02, 0.285, 0.105)`
+   - `re.search(r"([1-9])-([1-9])")`
+2. `_should_stop_before_final_stage(round)`：`STOP_BEFORE_FINAL_STAGE` 且未停止过且 `== FINAL_STAGE_ROUND`
+3. `stop_before_final_stage(round)`
+   - `stopped_before_final_stage = True`、`is_running = False`
+   - `_invest_summary()` 拼投资环境/策略（含「有 N 次没刷到候选策略」备注）
+   - `_send_stop_mail(message)`（受邮件开关控制）
+   - 置位 `operator.stop_event`，任务队列不再执行后续任务
+4. `game_loop` 两处检查：循环开始前（继续存档）与每轮结束后
+5. `_run()` 结尾：`stopped_before_final_stage` 时跳过 `handle_ending()`，返回 `not _is_stop_requested()`
+
+**对应测试**：`test_currency_wars_pause.py`
+
+---
+
+### F07 无人值守看门狗（四类告警）
+
+**目的**：长时间挂机时，异常/卡住/同一关卡反复/单局过久都能收到邮件，而不是静默卡死。
+
+**常量**
+
+```python
+WATCHDOG_INTERVAL_SECONDS = 30     # 检查间隔
+STALL_ALERT_SECONDS = 900          # 15 分钟无推进
+SAME_ROUND_ALERT_SECONDS = 1200    # 同一备战关卡 20 分钟
+GAME_LONG_ALERT_SECONDS = 3600     # 单局 60 分钟
+```
+
+**实现**
+
+| 符号 | 作用 |
+|---|---|
+| `run()` | `_start_health_monitor()` → `_run()` → `finally _stop_health_monitor()` |
+| `_start_health_monitor` | 启动 daemon 线程，`_watchdog_stop` 事件控制 |
+| `_health_monitor_loop` | 每 30 秒 `_check_health()`，自身异常只 debug |
+| `_mark_progress(note)` | 刷新 `_last_progress_at` / `_progress_note` |
+| `_note_round(round)` | 记录 `_current_round` / `_round_since`，换关重置告警位 |
+| `_check_health` | 三类阈值判断，各只告警一次（`_stall_alerted` / `_same_round_alerted` / `_long_game_alerted`） |
+| `_notify_exception(e)` | 任务异常时发邮件，带阶段、投资摘要、最近 8 层栈 |
+| `_send_health_alert` | 统一出口：日志 + `send_alert_email(async_send=True)`，失败不影响任务 |
+| `_is_stop_requested` | 判断 `operator.stop_event` |
+
+**接入点**：`game_loop` 每轮开头 `_mark_progress()`；每轮结束 `_note_round()`；
+`_run()` 每局开始重置 `_game_started_at` / `_long_game_alerted`。
+
+**对应测试**：`tests/test_alert_and_watchdog.py`（本地新增）
+
+---
+
+### F08 「挑战失败」界面识别
+
+**目的**：小队生命值归零后，游戏显示「挑战失败」+「下一步」，按钮比普通结算晚；
+固定模板容易错过，导致 `stage_transition` 超时抛 `RuntimeError`，整局任务失败。
+
+**实现**
+
+```python
+DEFEAT_OCR_FROM_X = 0.28
+DEFEAT_OCR_FROM_Y = 0.14
+DEFEAT_OCR_TO_X   = 0.72
+DEFEAT_OCR_TO_Y   = 0.38
+STAGE_STATE_TIMEOUT = 40     # 本地从 15 秒放宽到 40 秒
+```
+
+- `_handle_defeat_screen()`：
+  - OCR 上述区域
+  - 命中条件：`"挑战失败" in text`，或 `("对局评价" in text and 小队生命值为 0)`
+  - **必须带生命值 0**，否则正常通关的「对局评价」会被误判
+  - 命中 → `handle_game_over(None)` 走完返回主界面流程
+- 调用点：
+  - `stage_transition()` 状态检测超时后先尝试，再 `click_img(CWIMG.STORE)`，最后才抛错
+  - `wait_any_img` 超时分支同样先尝试
+
+**对应测试**：`test_currency_wars_defeat_recovery.py`（本地新增）
+
+---
+
+### F09 启动时战斗等待 / 继续进度
+
+**目的**：任务启动时游戏可能正停在战斗结算或「继续进度」界面，直接找备战界面会失败。
+
+**实现**
+
+- `BATTLE_WAIT_TIMEOUT = 600`
+- `_wait_battle_finish()`：轮询战斗结束/继续按钮，最多 10 分钟
+- `_continue_after_battle()`：点继续 → 处理关卡切换 → 商店 → 回到正常循环
+- `_initialize_game()`：新对局重置所有角色 `equip_count`；`is_continue` 时先 `refresh_character()`
+- `game_loop` 开头先读一次备战关卡（`first_round`），可在继续存档时立刻判断 3-7 停止
+
+**对应测试**：`test_currency_wars_ending_parity.py`、`test_currency_wars_equipment_and_guard.py`
+
+---
+
+### F10 商店按槽位下标购买
+
+**目的**：OCR 结果的下标 ≠ 商店槽位下标（价格框、未知角色、被切分的文本框都会占位），
+按下标点击会买到相邻角色。
+
+**实现**
+
+- `_store_slot_index(box, scan_region, store_area, window_width)`
+  - 取 OCR 框中心 x
+  - 相对裁剪区域换算为窗口比例：`from_x + center / crop_width * (to_x - from_x)`
+  - 找 `store_area` 中 x 最近的槽位
+- `scan_characters_in_store()` 用槽位下标写回角色列表
+- `purchase_target_character()` 用同一映射点击
+
+**对应测试**：`test_cw_shopping_ocr.py`（本地新增）
+
+---
+
+### F11 金币 / 人口识别兜底
+
+**实现**
+
+- `get_coins() -> int | None`：两次 OCR，`re.search(r"\d+")`；失败返回 `None`，
+  **不能当 0**（否则购物逻辑会以为没钱）
+- `get_population() -> (current, capacity) | None`
+  - `POPULATION_AREA = {"from_x": 0.44, "from_y": 0.19, "to_x": 0.57, "to_y": 0.29}`
+  - 优先匹配 `(\d{1,2})[/／](\d{1,2})`
+  - 斜杠丢失时 `_split_population_digits()` 按位数还原（`717` → 7/7；`107` → 10/7）
+  - 合法范围：`1 <= capacity <= 12`、`0 <= current <= 2*capacity`，否则 `None`
+- `ensure_population_allows_battle()`：读数不可用时不阻塞；超限时撤人
+
+**对应测试**：`test_currency_wars_equipment_and_guard.py`（人口/装备相关）
+
+---
+
+### F12 角色扫描与装备计数
+
+**实现**
+
+- `models/Character` 新增 `equip_count: int = 0`，`reset()` 归零
+- `_looks_like_character_name(name)`：未打开面板时可能读到道具数量「1」，
+  过滤掉「无汉字且不是已收录角色」的文本，避免产生幽灵角色
+- `ocr_fragments` / `ocr_name`：逐行拼接，过滤数字噪声
+- `_sync_off_field_area()`：矩形检测 + 中心距离 < 100 去重（沿用上游 v2.25.2）
+- 装备穿戴点：`(0.77, 0.75)`「装备推荐」→ `locate_any([EQUIP, SYNTHESIS])` → 点一次
+- 关闭面板：`(0.3, 0.5)`（上游 e4b4eae 后的坐标）
+- `characters.py`：`Aeon_Aha = Character('星神★阿哈', 4, ...)`（按商店最常见的 4 费基础卡登记）
+
+**注意**：`resources/img/currency_wars/equipment_recommend.png` 是主任务旧实现的遗留文件，
+主任务已改为固定坐标，不再引用；`cw_plus` 用的是扩展自己的 `cw_plus/resources/` 下的同名文件。
+
+**对应测试**：`test_currency_wars_equipment_and_guard.py`
+
+---
+
+### F13 分发层参数与攻略注入
+
+**`tasks/CosmicStrifeTask.py`**
+
+```python
+rs_task = RerollStart(operator=self.operator, runtimes=runtimes)
+# 上游构造签名没有 isPointRewardsEnabled，用属性赋值，避免合并后 TypeError
+rs_task.isPointRewardsEnabled = self.config.CosmicStrife.isCurrencyWarsPointRewardsEnabled
+...
+rs_task.set_invest_env(...)
+rs_task.set_invest_strategy(...)
+rs_task.apply_strategy_env_recommendations()
+rs_task.apply_strategy_recommendations(self.config.CosmicStrife.currencyWarsRerollInvestStrategies)
+rs_task.apply_strategy_partner_recommendations()
+```
+
+**注意**
+
+- 不要再给 `RerollStart.__init__` 传 `isPointRewardsEnabled=`（上游没有这个参数，
+  本地曾因此报 `unexpected keyword argument`）
+- `RerollStart.__init__` 保留可选参数只为向后兼容，调用方不要依赖
+
+**对应测试**：`test_currency_wars_ending_parity.py`
+
+---
+
+### F14 前端攻略切换联动 + 快照字段
+
+**目的**：选哪份攻略，两个输入框就用该攻略的推荐值；同时不能覆盖用户手改的内容。
+
+**`SRAFrontend/SRAFrontend/Models/Strategy.cs`**
+
+```csharp
+[JsonPropertyName("recommend_environments")]
+public List<string> RecommendEnvironments { get; set; } = new();
+
+[JsonPropertyName("recommend_invest_strategies")]
+public string RecommendInvestStrategies { get; set; } = "";
+```
+
+**`SRAFrontend/SRAFrontend/Models/TasksConfig.cs`（`CosmicStrifeConfig`）**
+
+```csharp
+[ObservableProperty]
+[property: JsonPropertyName("currencyWars.reroll.investEnvironmentsAuto")]
+private string _currencyWarsRerollInvestEnvironmentsAuto = "";
+
+[ObservableProperty]
+[property: JsonPropertyName("currencyWars.reroll.investStrategiesAuto")]
+private string _currencyWarsRerollInvestStrategiesAuto = "";
+```
+
+> 加完必须 `npm run modelgen`，否则 `SRACore/models/tasks_config.py` 缺字段。
+> 因为模型 `extra="allow"` 不会报错，但后端写回配置时会丢掉这两个键。
+
+**`TaskPageViewModel.cs`**
+
+| 成员 | 作用 |
+|---|---|
+| `_suppressStrategySelectionSync` | 列表 Clear/Add 期间屏蔽 ComboBox 把临时选中项（-1/0）写回配置 |
+| `CurrencyWarsStrategyIndex` setter | 值非法/未变化直接返回；切换后 `ApplyStrategyRecommendations(force: true)` |
+| `ApplyStrategyRecommendations(bool force)` | 读当前攻略；环境用空格拼接，策略用 `BuildInvestStrategyText(..., soft: true)`；`force` 或「当前值 == Auto 快照」时覆盖，并同步 Auto |
+| `BuildInvestStrategyText(recommend, soft)` | 分号/换行拆分 → 去 `?` → 去空格 → 去重 → 用 `\|` 连接；`soft` 时每项加 `?` |
+| `SelectedStrategyInvestHint` | 有推荐时显示「已带入」提示，否则显示纯语法提示 |
+| `RefreshStrategies()` | 记录旧 `FileName`/索引 → 屏蔽写回 → 重建 → 按 `FileName` 恢复（找不到退回索引）→ 恢复后按「换了另一份攻略」决定 force → `OnPropertyChanged(nameof(CurrencyWarsStrategyIndex))` |
+| 构造函数 | `Cache.Strategies.Count > 0` 时补一次 `ApplyStrategyRecommendations(force: false)`（攻略来自 cache，不走刷新） |
+
+**判定「手改过」的规则**：`Auto` 为空（旧版本）或 `当前值 == Auto` → 视为未手改。
+
+**对应测试**：`tests/localization/ViewRenderingTests.cs`（编译期），人工验证切换攻略行为
+
+---
+
+### F15 投资策略输入提示与本地化
+
+**`CosmicStrife.axaml`（刷开局「投资策略」行）**
+
+```xml
+<TextBlock VerticalAlignment="Center" Foreground="Gray" TextWrapping="Wrap" MaxWidth="300"
+           Text="{Binding SelectedStrategyInvestHint}" />
+```
+
+**资源键（三个 resx + Designer.cs 各一份）**
+
+- `CurrencyWarsInvestStrategyHintPlain`：`分号分阶段，| 分隔同阶段候选，? 前缀仅优先挑选`
+- `CurrencyWarsInvestStrategyHintRecommended`：`已按当前攻略推荐带入；? 前缀表示优先挑选、不强制刷开局`
+- `CurrencyWarsStrategyExamplePlaceholder` 文案改为新语法示例（`?A|?B`）
+
+**术语表（`SRACore/localization/terms.*.json`）**
+
+- `currencyWars.reroll.investEnvironmentsAuto`
+- `currencyWars.reroll.investStrategiesAuto`
+
+中文由 `npm run modelgen` 生成；英/俄需手工补同键翻译（参考其它 `currencyWars.*` 条目）。
+
+**对应测试**：`scripts/i18n_check.py`（三语条数一致）
+
+---
+
+### F16 首页 / 主窗口精简
+
+**目的**：去掉首页背景图、侧边栏图标与启动时的更新检查（减少启动请求与内存占用）。
+
+| 文件 | 改动 |
+|---|---|
+| `ViewModels/HomePageViewModel.cs` | 删除 `BackgroundImage` / `IsLoadingImage` / `UpdateBackgroundImageAsync` / `ImageOpacity`，构造函数去掉 `AppService` |
+| `Views/HomePageView.axaml(.cs)` | 删除背景图 Image 与相关绑定/事件 |
+| `ViewModels/MainWindowViewModel.cs` | 启动流程删除 `CheckForUpdatesAsync()` |
+| `Views/MainWindow.axaml` | 删除 `AppIcon` 样式与 80×80 图标，问候语加 `Margin="0,10,0,30"` |
+
+这些是纯 UI/启动行为，重建时可直接丢弃；若要恢复，`git checkout <old-commit> -- <file>`。
+
+---
+
+### F17 启动健壮性
+
+**`main.py`**
+
+- 启动早期（日志系统初始化前）异常兜底：把 `cwd`、`argv`、traceback 追加到
+  `log/bootstrap_error.log`，stderr 打印提示，退出码 1
+- `except SystemExit: raise` 不吞正常退出
+
+**`SRACore/__main__.py`**
+
+- `--inline`（由前端托管）且非管理员时**不再 `restart_as_admin()`**：
+  另起 `wt.exe`/`runas` 会让前端监控的进程立即退出，界面收不到响应
+- 改为打印警告（stderr）+ `logger.warning`，以非管理员继续运行
+- 非 `--inline` 保持上游的自提权行为
+
+**`tasks/StartGameTask.py`**
+
+- `_resolve_game_path()`：任务内路径为空时回退到全局设置（`General.gamePaths[index]`），
+  避免「未设置游戏启动路径」直接把整轮任务打挂；两者都空才报错，并提示去「使用全局设置」
+  或手动填写 `StarRail.exe` 路径
+
+**`启动SRA.bat` / `scripts/start_sra.ps1`（本地新增）**
+
+- 批处理请求管理员权限后启动 `start_sra.ps1`；脚本负责找 venv/启动后端（打包场景可删）
+
+---
+
+### F18 邮件通知补强
+
+**`SRACore/notification/alerts.py`（新增）**
+
+```python
+def send_alert_email(settings, title, message, *, result="timeout",
+                     dedup_key=None, dedup_seconds=600, async_send=False) -> bool
+def reset_throttle(key: str | None = None) -> None
+```
+
+- `_should_send(key, ttl)`：内存节流，同一 `dedup_key` 在 TTL 内只发一次
+- `_is_mail_enabled` / `_is_mail_configured`：开关 + SMTP 配置双重校验
+- `async_send=True`：后台 daemon 线程发送，不阻塞任务
+- 任务失败（`TaskManager._notify_task_failure`）与看门狗（F07）共用
+
+**`SRACore/notification/channels/email.py`**
+
+- `EmailChannel.send()` 开头再判一次 `isEmailEnabled`（最后一道保险）
+- `_open_smtp_connection(server, port)`：465 → `SMTP_SSL`；其它端口 → `SMTP` + `starttls()`，
+  不支持 STARTTLS 时退回明文（内网 SMTP）
+
+**`SRACore/thread/task_process.py`**
+
+- 任务返回 False / 抛异常时调用 `_notify_task_failure(task, error)`：
+  标题「任务失败/任务异常」，正文带时间与重试说明，节流 key `task-failure|任务名|错误前 60 字`，10 分钟
+
+**对应测试**：`tests/test_alert_and_watchdog.py`
+
+---
+
+### F19 cw_plus 投资策略优先
+
+**目的**：扩展（`extensions/currency_wars_plus`）支持 `investment_priority` 配置，
+优先挑选指定投资策略，未配置时用攻略的 `recommend_invest_strategies`。
+
+**实现**
+
+- `__init__.py` 配置模型新增：
+
+```python
+investment_priority: str = Field(default="", alias="投资策略优先",
+    description="可选；用分号分隔投资策略名称，越靠前越优先。留空时使用攻略里的 recommend_invest_strategies。")
+```
+
+- `set_investment_priority(value)` 存到 `self._investment_priorities`（只读 tuple）
+- `policy.parse_investment_priority(value)`：字符串按 `[;；\n]` 拆，数组逐项展开，
+  去空白、去重；非法类型抛 `ValueError`
+- `CurrencyWars` 新增：`_investment_priorities`、`_read_invest_cards`、`_pick_invest_target`、
+  `_select_invest_strategy_card`、`_refresh_invest_card`、`_least_harmful_invest_column`、
+  `_on_invest_ocr_failure`，`handle_invest_strategy` 改为「推荐优先 → 安全度兜底」
+- `load_strategy()` / `unload_strategy()` 同步读取/清空
+
+**对应测试**：无专门单测，靠扩展自身回放脚本（`tests/cw_reliability_replay.py`）
+
+---
+
+### F20 cw_plus 装备节点与淘金客
+
+**实现**
+
+- `equipment_policy.py`
+  - `from tasks.currency_wars.shared_constants import EQUIPMENT_ROUNDS`
+  - `is_equipment_round(round_label)`：仅当备战关卡号可确认时判定，未知不当作装备节点
+- `CurrencyWars._equipment_due()`
+  - 能读到备战关卡 → 只在该位面第 4 个 / 最后一个节点处理
+  - 读不到 → 按 `equipment_interval_battles` 兜底，避免整局不检查
+- `economy.py` 淘金客（`gold_digger`）
+  - 刷新商店即可获得经验，优先用刷新代替购买经验
+  - 金币下限取 `max(reserve_gold, gold_digger_min_coins)`
+  - 非法 `roll_cost` 返回 `recover`，不冒进
+- `population_vision.read_population_frame()`：补 `tokens = ()` 初始化，
+  避免「补取外围像素」分支引用未定义变量
+
+**注意**：本地 `_equipment_due` 没有引用上游的 `_equipment_others_available()`（本仓库没有该方法）。
+重建时如果采用上游 `_equipment_due`，两套逻辑二选一，不要混用。
+
+---
+
+### F21 cw_plus 多语言与配置文案
+
+**`__init__.py`**
+
+- `Field(description=...)` 的引号统一为双引号（JSON Schema 输出稳定）
+- `difficulty` 去掉硬编码 `x-enum-labels`：标签由 `SRACore.extension.locales` 按当前语言注入，
+  硬编码会挡住多语言
+- 攻略说明文案：「新增 JSON 后点击**扫描攻略文件夹**」
+
+**`locales/{zh-CN,en-US,ru-RU}.json`**
+
+- 同步新增/调整字段说明（`investment_priority`、攻略扫描文案）
+- 键名规则：schema 字段键名（有 `alias` 用 alias）
+
+---
+
+### F22 BWIKI / 米游社数据脚本
+
+| 脚本 | 作用 |
+|---|---|
+| `scripts/currency_war_wiki.py` | 抓角色一览，解析标签/站位/羁绊/费用，生成 `data/currency_war_characters.*` |
+| `scripts/currency_war_env.py` | 抓投资环境一览（SMW `action=ask`），生成 `data/currency_war_environments.*` |
+| `scripts/currency_war_invest.py` | 抓投资策略一览，生成 `data/currency_war_investments.*` |
+| `scripts/currency_war_season.py` | 抓赛季页，生成 `data/currency_war_season_s2.*` |
+| `scripts/currency_war_lineup.py` | 抓米游社 lineup，生成 `strategies/{title}.json` |
+
+这些是离线资料生成器，运行时不依赖；重建时可直接拷贝脚本与 `data/*`，或重新抓取。
+
+---
+
+### F23 攻略 JSON 数据（18 份）
+
+**`tasks/currency_wars/strategies/`**
+
+- 保留上游 `template.json`
+- 删除上游 `template2.json` / `template3.json`（旧格式，本地不再使用）
+- 新增 17 份实战攻略：
+  - `SRAstrategy_【7奇兽花园4连击】奇美拉出击！`（米游社抓取）
+  - `成就12团队规模`、`成就S2仙舟舰队6`、`成就S2击破6`、`成就S2奇兽花园7反击4`、
+    `成就S2守护羁绊`、`成就S2小小巨人5守护3`、`成就S2少女乐队4`、`成就S2幻月游戏7星核猎手5`、
+    `成就S2开拓银轨6能量4`、`成就S2持继续伤害7`、`成就S2星间旅人6治疗6`、`成就S2欢愉6`、
+    `成就S2群攻6千星商会4`、`成就S2连击6云上五骁5`、`成就S2追击7`、`成就S2黄金大饭店4召唤4`
+
+**数据要点**
+
+- `on_field` 的字典顺序 = 前台优先级（`priority = 99 - i`）
+- `off_field` 同理
+- `recommend_environments` / `recommend_invest_strategies` 见 F01
+- 守护羁绊类攻略必须带至少一个输出角色（例如 `飞霄`），不能全是护盾/治疗；
+  这是数据层修正，不要写运行时代码校验
+
+**直接拷贝命令**
+
+```bash
+git checkout <old-commit> -- tasks/currency_wars/strategies/
+rm -f tasks/currency_wars/strategies/template2.json tasks/currency_wars/strategies/template3.json
+```
+
+---
+
+### F24 本地测试集
+
+| 文件 | 覆盖 |
+|---|---|
+| `tests/test_currency_wars_invest_strategy.py` | 软优先、候选表、推荐环境/卡、降级 |
+| `tests/test_currency_wars_equipment_and_guard.py` | 装备穿戴、人口兜底、角色扫描 |
+| `tests/test_currency_wars_defeat_recovery.py` | 挑战失败识别、超时兜底 |
+| `tests/test_currency_wars_ending_parity.py` | 两种模式参数传递、结算一致性 |
+| `tests/test_currency_wars_pause.py` | 3-7 停止、暂停/停止事件 |
+| `tests/test_cw_shopping_ocr.py` | 商店槽位映射 |
+| `tests/test_alert_and_watchdog.py` | 邮件节流、看门狗阈值 |
+| `tests/cw_reliability_replay.py` | 扩展回放脚本（非 pytest 用例，上游既有，仅作参考） |
+
+上游会定期清理自己的 `test_cw_*.py`，本地这批是新增文件，合并时**不要跟随上游删除**。
+
+---
+
+### F25 遗留模板
+
+- `resources/img/currency_wars/equipment_recommend.png`：主任务旧实现的遗留文件
+  （上游 e4b4eae 已把装备推荐改为固定坐标，不再需要模板）
+- `cw_plus` 用的是 `extensions/currency_wars_plus/cw_plus/resources/equipment_recommend.png`，
+  与主任务这份无关
+- 结论：可删；保留也无害
+
+---
+
+## 4. 文件级索引
+
+### 4.1 本地新增（上游没有）
+
+**核心代码**
+
+```
+tasks/currency_wars/invest_cards.py
+tasks/currency_wars/shared_constants.py
+SRACore/notification/alerts.py
+```
+
+**数据 / 资源**
+
+```
+tasks/currency_wars/data/currency_war_characters.{json,md}
+tasks/currency_wars/data/currency_war_encounter_partners.md
+tasks/currency_wars/data/currency_war_environments.{json,md}
+tasks/currency_wars/data/currency_war_investments.{json,md}
+tasks/currency_wars/data/currency_war_official.md
+tasks/currency_wars/data/currency_war_official_config.json
+tasks/currency_wars/data/currency_war_season_s2.{json,md}
+tasks/currency_wars/strategies/*.json（17 份，见 F23）
+resources/img/currency_wars/equipment_recommend.png（遗留，可删）
+```
+
+**脚本 / 启动**
+
+```
+scripts/currency_war_wiki.py
+scripts/currency_war_env.py
+scripts/currency_war_invest.py
+scripts/currency_war_season.py
+scripts/currency_war_lineup.py
+scripts/start_sra.ps1
+启动SRA.bat
+```
+
+**测试**
+
+```
+tests/test_alert_and_watchdog.py
+tests/test_currency_wars_defeat_recovery.py
+tests/test_currency_wars_ending_parity.py
+tests/test_currency_wars_equipment_and_guard.py
+tests/test_currency_wars_invest_strategy.py
+tests/test_currency_wars_pause.py
+tests/test_cw_shopping_ocr.py
+```
+
+### 4.2 本地修改过（上游也有）
+
+| 文件 | 差异主题 |
+|---|---|
+| `tasks/currency_wars/CurrencyWars.py` | F01/F04/F05/F06/F07/F08/F09/F10/F11/F12 |
+| `tasks/currency_wars/RerollStart.py` | F01/F02/F03/F05 |
+| `tasks/CosmicStrifeTask.py` | F01/F13 |
+| `tasks/StartGameTask.py` | F17（游戏路径回退） |
+| `tasks/currency_wars/characters.py` | F12（`equip_count`、阿哈 4 费） |
+| `SRAFrontend/SRAFrontend/Models/Strategy.cs` | F01/F14 |
+| `SRAFrontend/SRAFrontend/Models/TasksConfig.cs` | F14（两个 Auto 字段） |
+| `SRAFrontend/SRAFrontend.Desktop/ViewModels/TaskPageViewModel.cs` | F14 |
+| `SRAFrontend/SRAFrontend.Desktop/Views/TaskViews/CosmicStrife.axaml` | F14/F15 |
+| `SRAFrontend/SRAFrontend/Localization/Resources*` | F15 |
+| `SRAFrontend/SRAFrontend.Desktop/ViewModels/HomePageViewModel.cs` | F16 |
+| `SRAFrontend/SRAFrontend.Desktop/Views/HomePageView.axaml(.cs)` | F16 |
+| `SRAFrontend/SRAFrontend.Desktop/ViewModels/MainWindowViewModel.cs` | F16 |
+| `SRAFrontend/SRAFrontend.Desktop/Views/MainWindow.axaml` | F16 |
+| `main.py` | F17 |
+| `SRACore/__main__.py` | F17 |
+| `SRACore/notification/channels/email.py` | F18 |
+| `SRACore/thread/task_process.py` | F18 |
+| `SRACore/models/tasks_config.py` | F14（生成文件） |
+| `SRACore/localization/terms.{zh-cn,en-us,ru-ru}.json` | F15 |
+| `extensions/currency_wars_plus/__init__.py` | F19/F21 |
+| `extensions/currency_wars_plus/cw_plus/CurrencyWars.py` | F19/F20 |
+| `extensions/currency_wars_plus/cw_plus/equipment_policy.py` | F20 |
+| `extensions/currency_wars_plus/cw_plus/economy.py` | F20 |
+| `extensions/currency_wars_plus/cw_plus/policy.py` | F19 |
+| `extensions/currency_wars_plus/cw_plus/population_vision.py` | F20 |
+| `extensions/currency_wars_plus/locales/*.json` | F21 |
+| `extensions/currency_wars_plus/cw_plus/CONFIGURATION.md` / `README.md` | F21（配置说明同步） |
+| `extensions/currency_wars_plus/cw_plus/strategies/*.annotated.jsonc` | F19（示例补充 `investment_priority`） |
+| `README.md` / `README.en.md` | 功能说明 |
+
+### 4.3 本地删除（上游有）
+
+```
+tasks/currency_wars/strategies/template2.json
+tasks/currency_wars/strategies/template3.json
+```
+
+---
+
+## 5. 重建顺序与依赖
+
+按依赖从底层到上层做，每一步都能单独验证：
+
+1. **共享数据与模块**：F04（`shared_constants.py`、`invest_cards.py`）、F23（攻略 JSON）、F24（测试）
+2. **主任务基础修复**：F11（金币/人口）→ F12（角色/装备）→ F10（商店）→ F09（战斗等待）→ F08（挑战失败）
+3. **投资链路**：F02（语法）→ F05（环境）→ F01（推荐注入）→ F03（继续打完整局）
+4. **停止与告警**：F06（3-7 停止）→ F07（看门狗）→ F18（邮件）
+5. **分发层**：F13（参数与注入顺序）
+6. **前端**：F14（模型 + ViewModel）→ F15（提示/资源）→ `npm run modelgen`
+7. **启动与 UI**：F17、F16
+8. **扩展**：F19 → F20 → F21
+9. **工具与文档**：F22、README
+
+> F01 依赖 F02（软优先语法）与 F14（前端写入格式）；F03 依赖 F01；F06/F07 依赖 F18。
+
+---
+
+## 6. 回归测试
+
+**必跑（快，约 10 秒）**
+
+```bash
+.venv/Scripts/python.exe -m pytest \
+  tests/test_currency_wars_invest_strategy.py \
+  tests/test_currency_wars_equipment_and_guard.py \
+  tests/test_currency_wars_defeat_recovery.py \
+  tests/test_currency_wars_ending_parity.py \
+  tests/test_currency_wars_pause.py \
+  tests/test_cw_shopping_ocr.py -q
+# 期望：100 passed
+```
+
+**全量（约 50 秒）**
+
+```bash
+.venv/Scripts/python.exe -m pytest tests/ -q \
+  --deselect tests/test_russian_localization.py::test_trailblaze_power_level_names_follow_interface_language
+# 期望：216 passed, 2 skipped
+```
+
+> 被 deselect 的用例是上游 `trailblaze_power.toml` 新增关卡「戏剧中人」缺三语翻译，
+> 上游仓库同样缺，与本仓库改动无关。
+
+**前端**
+
+```bash
+npm run modelgen
+npm run pyl10nc
+dotnet build SRAFrontend/SRAFrontend.sln -c Debug
+# 期望：0 警告 0 错误
+```
+
+**关键人工验收**
+
+1. 切换攻略 → 投资环境/策略输入框立即变成该攻略推荐值
+2. 手改投资策略 → 重启界面 → 不会被自动覆盖；切换另一份攻略 → 被覆盖
+3. 刷开局 `?A|?B` → 刷不到不重开，三选一优先 A
+4. 3-7 备战 → 任务停止、邮件收到投资摘要、游戏留在备战界面
+
+---
+
+## 7. 已知坑与注意事项
+
+1. **`RerollStart` 构造签名**
+   上游没有 `isPointRewardsEnabled` 参数。调用方必须用属性赋值，否则合并后立刻
+   `TypeError: __init__() got an unexpected keyword argument`。
+
+2. **`cw_plus` 缺上游 `_equipment_others_available`**
+   本地 `_equipment_due()` 是「按备战关卡节点」的独立实现，没有引用该方法。
+   若重建时改用上游 `_equipment_due`，要连同 `_equipment_others_available` 一起使用，不要混搭。
+
+3. **生成文件不要手改**
+   `SRACore/models/tasks_config.py`、`terms.zh-cn.json`、`resources_*.json`
+   必须由 `npm run modelgen` / `npm run pyl10nc` 生成。
+   只改 C# 不跑生成，会出现「C# 有字段、Python 模型没有」——`extra="allow"` 不报错，
+   但后端写回配置时静默丢键。
+
+4. **`STOP_BEFORE_FINAL_STAGE = True` 是行为开关**
+   默认在 3-7 前停止。要全程托管改 `False`，不要删常量。
+
+5. **挑战失败判定必须带「小队生命值为 0」**
+   正常通关也会显示「对局评价」，只匹配标题会把通关误判成失败。
+
+6. **装备模板归属**
+   主任务已不使用 `EQUIPMENT_RECOMMEND`；`cw_plus` 用扩展自己的
+   `cw_plus/resources/equipment_recommend.png`。不要把两处混为一谈。
+
+7. **刷开局模式不粘贴攻略码**
+   `RerollStart.handle_game_entered()` 重写上游且不调 `super()`，整局不会应用攻略码。
+   这是上游原有行为，重建时保持；若要补，需要单独验证战斗前流程。
+
+8. **本地测试不要跟随上游删除**
+   上游会清理自己的 `test_cw_*.py`。本地这批是新增文件，合并时被删掉就按 F24 拷回。
+
+9. **攻略 `on_field` 的顺序就是优先级**
+   调整阵容时不要重排字典顺序，否则会改变 `priority = 99 - i`。
+
+10. **`template2.json` / `template3.json` 是上游旧格式**
+    本地已删除。上游若继续更新这两个文件，重建时仍不要恢复（新语法见 F02）。
