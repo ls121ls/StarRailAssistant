@@ -35,6 +35,8 @@
     "currencyWars.advanced.skipApplyStrategy": "跳过应用攻略：进入对局后不粘贴攻略码",
     "currencyWars.advanced.skipHarvestCrystals": "跳过收集晶矿：不执行水晶收集拖动",
     "currencyWars.advanced.skipEquip": "跳过穿戴装备：不自动为攻略角色点推荐装备",
+    "currencyWars.reroll.investEnvironmentsAuto": "投资环境自动带入的原始值：与当前值一致说明用户没改过，可随攻略刷新",
+    "currencyWars.reroll.investStrategiesAuto": "投资策略自动带入的原始值：与当前值一致说明用户没改过，可随攻略刷新",
     "currencyWars.runtimes": "货币战争刷开局时的运行次数",
     "currencyWars.strategy": "货币战争使用的攻略名称",
     "currencyWars.strategyIndex": "货币战争使用的攻略索引",

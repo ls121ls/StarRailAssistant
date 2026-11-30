@@ -35,6 +35,8 @@
     "currencyWars.advanced.skipApplyStrategy": "Skip applying strategy: do not paste the strategy code after entering a run",
     "currencyWars.advanced.skipHarvestCrystals": "Skip crystal collection: do not swipe to collect crystals",
     "currencyWars.advanced.skipEquip": "Skip equipping gear: do not click recommended gear for strategy characters",
+    "currencyWars.reroll.investEnvironmentsAuto": "Auto-filled investment environment snapshot: equal to the current value means untouched and safe to refresh from the strategy",
+    "currencyWars.reroll.investStrategiesAuto": "Auto-filled investment strategy snapshot: equal to the current value means untouched and safe to refresh from the strategy",
     "currencyWars.runtimes": "Number of runs for Currency Wars opening reroll",
     "currencyWars.strategy": "Strategy name used in Currency Wars",
     "currencyWars.strategyIndex": "Strategy index used in Currency Wars",

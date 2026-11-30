@@ -81,6 +81,8 @@ class CosmicStrifeConfig(_Model):
     isCurrencyWarsSkipApplyStrategy: bool = Field(False, alias="currencyWars.advanced.skipApplyStrategy", description='跳过应用攻略：进入对局后不粘贴攻略码')
     isCurrencyWarsSkipHarvestCrystals: bool = Field(False, alias="currencyWars.advanced.skipHarvestCrystals", description='跳过收集晶矿：不执行水晶收集拖动')
     isCurrencyWarsSkipEquip: bool = Field(False, alias="currencyWars.advanced.skipEquip", description='跳过穿戴装备：不自动为攻略角色点推荐装备')
+    currencyWarsRerollInvestEnvironmentsAuto: str = Field("", alias="currencyWars.reroll.investEnvironmentsAuto", description='投资环境自动带入的原始值：与当前值一致说明用户没改过，可随攻略刷新')
+    currencyWarsRerollInvestStrategiesAuto: str = Field("", alias="currencyWars.reroll.investStrategiesAuto", description='投资策略自动带入的原始值：与当前值一致说明用户没改过，可随攻略刷新')
     currencyWarsRuntimes: int = Field(1, alias="currencyWars.runtimes", description='货币战争刷开局时的运行次数')
     currencyWarsStrategy: str = Field("template", alias="currencyWars.strategy", description='货币战争使用的攻略名称')
     currencyWarsStrategyIndex: int = Field(0, alias="currencyWars.strategyIndex", description='货币战争使用的攻略索引')
