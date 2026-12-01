@@ -74,7 +74,7 @@ dotnet build SRAFrontend/SRAFrontend.sln -c Debug
 |---|---|---|---|---|
 | F01 | 攻略推荐的投资环境/策略/伙伴自动注入 | 后端 | `CurrencyWars.py`、`RerollStart.py`、`CosmicStrifeTask.py` | 核心，必须重做 |
 | F02 | `?` 软优先与 `\|` 同阶段候选语法 | 后端 | `invest_cards.py`、`RerollStart.py`、`CurrencyWars.py` | 核心 |
-| F03 | 刷到理想开局后继续打完整局 | 后端 | `RerollStart.py` | 核心（行为变更） |
+| F03 | 刷到理想开局后打完整局，并按配置次数打满（每局重新刷） | 后端 | `RerollStart.py`、`CurrencyWars.py` | 核心（行为变更） |
 | F04 | 投资策略卡危害判断与安全兜底 | 后端 | `shared_constants.py`、`invest_cards.py` | 核心 |
 | F05 | 投资环境按攻略推荐挑选 | 后端 | `CurrencyWars.py`、`RerollStart.py` | 核心 |
 | F06 | 3-7 最终关前停止并邮件汇报 | 后端 | `CurrencyWars.py` | 可配置 |
@@ -199,10 +199,13 @@ dotnet build SRAFrontend/SRAFrontend.sln -c Debug
 
 ---
 
-### F03 刷到理想开局后继续打完整局
+### F03 刷到理想开局后打完整局，并按配置次数打满
 
 **目的**：上游 `RerollStart` 的目标是「刷到就停」。本地改为「刷到后按攻略把这一局打完」，
-以便一局同时完成刷开局与正式对局。
+并且**按配置的 `runtimes` 打满**——每一局进入时都重新判定开局条件，打完一局继续下一局。
+
+> 早期版本只做到「打完一局就结束」，导致 `runtimes = 99` 实际只跑一局。
+> 现在的口径：`runtimes` = 进入货币战争的次数；刷开局不达标而重开也计入一次。
 
 **上游行为（需要知道差异点）**
 
@@ -224,7 +227,16 @@ dotnet build SRAFrontend/SRAFrontend.sln -c Debug
 | `_continue_with_default_strategy()` | 未刷到要求时的统一出口：记录原因、按收藏/中间卡继续 |
 | `_record_fallback_strategy()` | 兜底选卡后记录实际选中的卡名（邮件摘要用） |
 | `handle_ending()` | `opening_satisfied` 为 False 时保持原样（不结算）；True 时 `super().handle_ending()` |
-| `should_continue_next_round()` | `return not self.opening_satisfied`（打完目标局不再开下一局） |
+| `should_continue_next_round()` | `return True`（打完一局继续下一局，直到次数用完） |
+| `run()` | 开跑前把 `wanted_invest_strategies` 存进 `_opening_strategy_snapshot`，供每局重置还原 |
+| `on_round_start()` | 第 2 局起调用 `_reset_opening_state()`：清 `opening_satisfied` / `reroll` / `invest_strategy_stage` / 环境与伙伴达标标志，并还原策略要求 |
+
+**基类配套改动**（`CurrencyWars.py`，仅两处，合并时注意保留）
+
+- 新增空钩子 `on_round_start(index)`，在 `_run()` 每局 `logger.info("第 N 次进入...")` 之后、
+  `_game_started_at` 之前调用。
+- 钩子必须放在 `start_game()` **之前**：刷开局的 `handle_game_entered()` 会读取本局在进入流程里
+  采集的 `invest_env_satisfied` / `encounter_partner_satisfied`，放在那里会把刚采集的状态清掉。
 
 **注意**
 
@@ -232,7 +244,11 @@ dotnet build SRAFrontend/SRAFrontend.sln -c Debug
   这是上游原有行为；如果希望开局达成后补一次 `super().handle_game_entered()`，需要单独确认，
   不要默认加（会改变战斗前流程）。
 
-**对应测试**：`test_currency_wars_invest_strategy.py`、`test_currency_wars_ending_parity.py`
+**每局重置的另一个收益**：`invest_strategy_stage` 不再跨局累加。
+旧实现刷开局重开后阶段号继续保留，第二局可能直接从阶段 2 开始判定，漏掉阶段 1 的要求。
+
+**对应测试**：`test_currency_wars_invest_strategy.py`、`test_currency_wars_ending_parity.py`、
+`test_currency_wars_reroll_rounds.py`（每局重新刷 + 打满次数）
 
 ---
 
@@ -892,6 +908,7 @@ tests/test_currency_wars_ending_parity.py
 tests/test_currency_wars_equipment_and_guard.py
 tests/test_currency_wars_invest_strategy.py
 tests/test_currency_wars_pause.py
+tests/test_currency_wars_reroll_rounds.py
 tests/test_cw_shopping_ocr.py
 ```
 
@@ -899,7 +916,7 @@ tests/test_cw_shopping_ocr.py
 
 | 文件 | 差异主题 |
 |---|---|
-| `tasks/currency_wars/CurrencyWars.py` | F01/F04/F05/F06/F07/F08/F09/F10/F11/F12 |
+| `tasks/currency_wars/CurrencyWars.py` | F01/F03/F04/F05/F06/F07/F08/F09/F10/F11/F12 |
 | `tasks/currency_wars/RerollStart.py` | F01/F02/F03/F05 |
 | `tasks/CosmicStrifeTask.py` | F01/F13 |
 | `tasks/StartGameTask.py` | F17（游戏路径回退） |
@@ -945,7 +962,7 @@ tasks/currency_wars/strategies/template3.json
 
 1. **共享数据与模块**：F04（`shared_constants.py`、`invest_cards.py`）、F23（攻略 JSON）、F24（测试）
 2. **主任务基础修复**：F11（金币/人口）→ F12（角色/装备）→ F10（商店）→ F09（战斗等待）→ F08（挑战失败）
-3. **投资链路**：F02（语法）→ F05（环境）→ F01（推荐注入）→ F03（继续打完整局）
+3. **投资链路**：F02（语法）→ F05（环境）→ F01（推荐注入）→ F03（每局刷开局 + 打完整局 + 打满次数）
 4. **停止与告警**：F06（3-7 停止）→ F07（看门狗）→ F18（邮件）
 5. **分发层**：F13（参数与注入顺序）
 6. **前端**：F14（模型 + ViewModel）→ F15（提示/资源）→ F26（目录按钮）→ `npm run modelgen`
@@ -968,8 +985,9 @@ tasks/currency_wars/strategies/template3.json
   tests/test_currency_wars_defeat_recovery.py \
   tests/test_currency_wars_ending_parity.py \
   tests/test_currency_wars_pause.py \
-  tests/test_cw_shopping_ocr.py -q
-# 期望：100 passed
+  tests/test_cw_shopping_ocr.py \
+  tests/test_currency_wars_reroll_rounds.py -q
+# 期望：107 passed
 ```
 
 **全量（约 50 秒）**
@@ -977,7 +995,7 @@ tasks/currency_wars/strategies/template3.json
 ```bash
 .venv/Scripts/python.exe -m pytest tests/ -q \
   --deselect tests/test_russian_localization.py::test_trailblaze_power_level_names_follow_interface_language
-# 期望：216 passed, 2 skipped
+# 期望：223 passed, 2 skipped
 ```
 
 > 被 deselect 的用例是上游 `trailblaze_power.toml` 新增关卡「戏剧中人」缺三语翻译，

@@ -335,6 +335,7 @@ class CurrencyWars(Executable):
                     self.receive_point_rewards()
                     break
             logger.info(f"第{i + 1}次进入货币战争，剩余{self.runtimes - i - 1}次")
+            self.on_round_start(i)
             self._game_started_at = time.monotonic()
             self._long_game_alerted = False
             self._mark_progress(f"第{i + 1}局开始")
@@ -366,6 +367,10 @@ class CurrencyWars(Executable):
         """ 一局结束后是否继续进入下一局。默认继续，子类可重写
         （如刷开局在达成理想开局并打完后不再重开）。 """
         return True
+
+    def on_round_start(self, index: int) -> None:
+        """ 每局进入前的钩子（index 从 0 开始），默认不做任何事。
+        子类可重写以重置只属于单局的状态，例如刷开局每局都要重新判定开局条件。 """
 
     def handle_ending(self):
         """ 处理游戏结束逻辑，默认退出货币战争页面 """

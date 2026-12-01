@@ -53,9 +53,17 @@ class RerollStart(CurrencyWars):
         self.invest_strategy_stage = 0  # 投资策略阶段
         self.invest_strategy_satisfied = False  # 满意标志
         self.opening_satisfied = False  # 是否已刷到理想开局（此后转为按攻略打完整局）
+        # 每局重新刷开局时用于还原投资策略要求（_mark_opening_satisfied 会把它置 None）
+        self._opening_strategy_snapshot: list[strutil.StrMatcher] | None = None
         self._last_strategy_cards: list[str] = []  # 最近一次识别到的三张投资策略卡名
         self.invest_env_satisfied = False  # 本轮进入对局时是否已刷到符合要求的投资环境
         self.encounter_partner_satisfied = False  # 本轮进入对局时是否已刷到符合要求的奇遇伙伴
+
+    def run(self):
+        # 配置都在 run() 之前完成，这里捕获的即是「每局重新刷开局」要用的初始策略要求
+        self._opening_strategy_snapshot = (
+            list(self.wanted_invest_strategies) if self.wanted_invest_strategies else None)
+        return super().run()
 
     def handle_ending(self):
         # 未刷到理想开局时保持现状：不结算也不退出，把局面留给人工接手
@@ -65,8 +73,28 @@ class RerollStart(CurrencyWars):
         super().handle_ending()
 
     def should_continue_next_round(self) -> bool:
-        # 刷到理想开局并打完后，本局即为目标对局，不再重开下一局
-        return not self.opening_satisfied
+        # 本地行为（上游会在这里 break）：刷开局同样按配置次数打满，
+        # 打完一局继续进入下一局；下一局开始前由 on_round_start 重置开局判定并重新刷。
+        return True
+
+    def on_round_start(self, index: int) -> None:
+        """每局进入前重置开局判定，使刷开局在每一局都重新生效"""
+        if index == 0:
+            return  # 首局状态本来就是干净的
+        self._reset_opening_state()
+
+    def _reset_opening_state(self) -> None:
+        """清掉上一局的开局判定结果，本局重新按配置刷开局"""
+        self.opening_satisfied = False
+        self.reroll = False
+        self.invest_strategy_stage = 0
+        self.invest_strategy_satisfied = False
+        self.invest_env_satisfied = False
+        self.encounter_partner_satisfied = False
+        self._last_strategy_cards = []
+        self.wanted_invest_strategies = (
+            list(self._opening_strategy_snapshot) if self._opening_strategy_snapshot else None)
+        logger.info("开始新一局，重新判定开局条件（刷到满意开局再打完本局）")
 
     @staticmethod
     @deprecated("此方法已过时，请使用 strutil.normalize_ocr_text 方法")
