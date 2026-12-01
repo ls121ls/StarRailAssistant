@@ -8,6 +8,7 @@ from SRACore.services.setting_service import SettingsService
 from SRACore.task import BaseTask, get_task_classes, task_registry
 from SRACore.thread.runner import Runner
 from SRACore.util.data_persister import load_cache, load_config
+from SRACore.util.error_reporting import report_exception
 from SRACore.util.errors import ThreadStoppedError
 from SRACore.util.logger import logger
 from SRACore.util.task_recovery import TaskRecovery
@@ -23,7 +24,15 @@ class TaskManager(Runner):
         super().__init__()
         self.settings: SettingsService = settings
         self._recovery = TaskRecovery(settings.settings)
+        # 最近一次创建的 operator，供运行结束后统一释放其资源
+        self._last_operator = None
         logger.debug(f"Successfully load task: {self.task_list}")
+
+    def _cleanup(self) -> None:
+        """运行结束后释放操作器持有的资源（云游戏模式下由操作器安排浏览器空闲释放）。"""
+        operator, self._last_operator = self._last_operator, None
+        if operator is not None:
+            operator.dispose()
 
     @property
     def task_list(self) -> list[type[BaseTask]]:
@@ -128,6 +137,8 @@ class TaskManager(Runner):
                             return False
                         # 捕获任务执行中的异常（如未处理的错误）
                         logger.exception(Resources.task_taskCrashed(str(task), str(e)))
+                        # 批量执行会吞掉异常，这里主动上报，否则 Runner 层收不到
+                        report_exception(e, "task")
                         self._notify_task_failure(task, e)
                         task.on_failed()
                         # 尝试重试
@@ -222,6 +233,7 @@ class TaskManager(Runner):
         try:
             optype = OperatorType.Browser if self.settings.settings.General.isCloudGameEnabled else OperatorType.Local
             operator = OperatorFactory.get_operator(optype, self.settings.settings, self.stop_event)
+            self._last_operator = operator
             # StartGameTask 是第一个任务（index=0）
             if len(self.task_list) > 0:
                 return self.task_list[0](operator, config)
@@ -262,6 +274,7 @@ class TaskManager(Runner):
         tasks = []
         optype = OperatorType.Browser if self.settings.settings.General.isCloudGameEnabled else OperatorType.Local
         operator = OperatorFactory.get_operator(optype, self.settings.settings, self.stop_event)
+        self._last_operator = operator
 
         # 遍历 task_select，根据选择状态实例化对应任务
         for index, is_select in enumerate(task_select):
@@ -366,6 +379,7 @@ class TaskManager(Runner):
             # 实例化任务类
             optype = OperatorType.Browser if self.settings.settings.General.isCloudGameEnabled else OperatorType.Local
             operator = OperatorFactory.get_operator(optype, self.settings.settings, self.stop_event)
+            self._last_operator = operator
             return task_class(operator, config)
         except Exception as e:
             logger.error(Resources.task_instantiateFailed(task, f'{e.__class__.__name__}: {e}'))

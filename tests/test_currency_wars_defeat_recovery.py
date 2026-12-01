@@ -118,6 +118,7 @@ class _StageStub:
     stage_transition = CurrencyWars.stage_transition
     STAGE_STATE_TIMEOUT = CurrencyWars.STAGE_STATE_TIMEOUT
     FOLD_CONFIRM_TIMES = CurrencyWars.FOLD_CONFIRM_TIMES
+    STAGE_DETECT_MAX_RETRIES = CurrencyWars.STAGE_DETECT_MAX_RETRIES
 
     def __init__(self, defeat: bool, followup_index: int = 5):
         self.operator = _StageOperator(-1, followup_index)
@@ -186,3 +187,33 @@ def test_stage_timeout_still_raises_when_not_defeat():
 def test_stage_timeout_is_long_enough_for_defeat_animation():
     """失败结算是慢动画，15 秒会在按钮出现前就误判超时。"""
     assert CurrencyWars.STAGE_STATE_TIMEOUT >= 30
+
+
+class _AlwaysTimeoutOperator(_StageOperator):
+    """每一轮状态检测都超时，且点商店始终成功（模拟停在未知界面反复点商店）。"""
+
+    def __init__(self):
+        super().__init__(-1, -1)
+
+    def wait_any_img(self, templates, timeout=None, interval=None, trace=True):
+        self.calls += 1
+        return -1, None
+
+    def click_img(self, *args, **kwargs):
+        self.click_img_calls.append(str(args[0]) if args else "")
+        return True
+
+
+def test_stage_timeout_stops_after_max_retries():
+    """未知界面下反复点商店也要有上限，不能无限空转。"""
+    stub = _StageStub(defeat=False)
+    stub.operator = _AlwaysTimeoutOperator()
+    try:
+        stub.stage_transition()
+    except RuntimeError as error:
+        assert "未识别到任何关卡状态" in str(error)
+    else:  # pragma: no cover - 未抛异常时直接判失败
+        raise AssertionError("连续识别不到关卡时应当抛错终止")
+    # 上限为 10 次，超过后才抛错：共 11 轮，每轮都点了商店
+    assert stub.operator.calls == CurrencyWars.STAGE_DETECT_MAX_RETRIES + 1
+    assert len(stub.operator.click_img_calls) == CurrencyWars.STAGE_DETECT_MAX_RETRIES

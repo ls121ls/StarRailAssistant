@@ -6,8 +6,8 @@
 >
 > **基准**
 >
-> - 上游：`upstream/main @ ffcef80`（`v2.28.0-beta.3`）
-> - 本地：`c359922`（2026-11-30，含上游 v2.28.0-beta.3）
+> - 上游：`upstream/main @ b6fb145`（`v2.28.0-beta.5`）
+> - 本地：合并上游 v2.28.0-beta.5 之后的 `main`（本文档随合并提交同步更新）
 > - 生成方式：`git diff upstream/main` / 方法级 AST 对比
 >
 > **维护**：每次合并上游后，重新跑一遍第 4 节的差异清单，增删功能项。
@@ -401,7 +401,8 @@ STAGE_STATE_TIMEOUT = 40     # 本地从 15 秒放宽到 40 秒
   - **必须带生命值 0**，否则正常通关的「对局评价」会被误判
   - 命中 → `handle_game_over(None)` 走完返回主界面流程
 - 调用点：
-  - `stage_transition()` 状态检测超时后先尝试，再 `click_img(CWIMG.STORE)`，最后才抛错
+  - `stage_transition()` 状态检测超时后**第一顺位**先尝试，命中就直接结束本局
+  - 只有未命中时才继续走上游 beta.5 新增的事件兜底 / 点商店 / 重试上限
   - `wait_any_img` 超时分支同样先尝试
 
 **对应测试**：`test_currency_wars_defeat_recovery.py`（本地新增）
@@ -1048,3 +1049,11 @@ dotnet build SRAFrontend/SRAFrontend.sln -c Debug
 12. **攻略目录不要硬编码绝对路径**
     发布包根目录与开发输出目录（`bin/Debug/net10.0`）不同。F26 按
     「自定义后端工作目录 → 当前目录 → 程序根目录 → 逐级回溯」定位，重建时保持这个顺序。
+
+13. **「挑战失败」判定必须排在特殊事件兜底之前**
+    beta.5 起上游在 `stage_transition()` 超时分支新增了「未知特殊事件」通用处理
+    （`_is_unknown_special_event` / `handle_unknown_special_event`）：只要标题区 OCR
+    得到 2-8 个汉字、不在事件表里、且界面有通用确认按钮，就当成事件弹窗点默认选项。
+    失败结算界面的「挑战失败」完全符合这三个条件，会被误判成事件弹窗而点空。
+    因此 `_handle_defeat_screen()` 必须先执行并直接 `return`，然后才轮到上游的事件兜底
+    （见 F08 与 `tests/test_currency_wars_defeat_recovery.py`）。

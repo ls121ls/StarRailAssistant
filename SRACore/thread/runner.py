@@ -14,6 +14,7 @@ from typing import Any
 
 from loguru import logger
 
+from SRACore.util.error_reporting import report_exception
 from SRACore.util.errors import ThreadStoppedError
 
 
@@ -173,10 +174,16 @@ class Runner(ABC):
             self._set_status(RunStatus.STOPPED)
         except Exception as e:
             logger.exception(f"{self.__class__.__name__} crashed: {e}")
+            # 任务/扩展线程内的异常不会触发 sys.excepthook，需要主动上报
+            report_exception(e, "task")
             self._set_error(str(e))
             self._set_status(RunStatus.FAILED)
         finally:
             if self._info.status is RunStatus.RUNNING:
                 self._set_status(RunStatus.STOPPED if self.stop_event.is_set() else RunStatus.COMPLETED)
+            self._cleanup()
             logger.debug("[Done]")
             Runner._shared_thread = None
+
+    def _cleanup(self) -> None:
+        """工作线程结束后的资源清理钩子，子类按需覆盖（如释放操作器持有的资源）。"""
