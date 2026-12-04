@@ -6,7 +6,7 @@
 >
 > **基准**
 >
-> - 上游：`upstream/main @ 3d2a4db`（`v2.28.0-beta.6` 及其后的 3 个功能提交）
+> - 上游：`upstream/main @ d0e59fb`（`v2.28.0-beta.7` 及其后的扩展市场提交）
 > - 本地：合并上游 `3d2a4db` 之后的 `main`（本文档随合并提交同步更新）
 > - 生成方式：`git diff upstream/main` / 方法级 AST 对比
 >
@@ -1096,3 +1096,13 @@ dotnet build SRAFrontend/SRAFrontend.sln -c Debug
     备战界面检测重构去掉了「连续 5 次 FOLD 才确认」的逻辑。本地
     `tests/test_currency_wars_defeat_recovery.py::_StageStub` 曾引用该常量，
     合并后要同步删掉，否则测试直接 `AttributeError`。
+
+15. **上游 beta.7 自带的两个测试缺陷（本地已就地修正，重建时照抄）**
+    - `tests/test_divergent_universe_event.py::test_scan_gives_up_after_max_rounds`
+      断言每轮按一次 `capslock`，但 `_scan_for_event_by_name()` 每轮按两次
+      （轮首重置一次，前进前再重置一次），实际是 `rounds * 2`。
+    - `tests/test_extension_packages.py::test_dotted_directory_package` 造的临时扩展
+    `LoaderTestPub.LoaderTestExt` 只带 `zh-CN` locales，且只清了 `sys.modules`、
+    没清 `extension_registry`，会残留到后续用例，让
+    `test_russian_localization.py` 按俄语检查扩展文案时命中中文回退。
+    `finally` 里要同时 `extension_registry._storage.pop(...)`。
