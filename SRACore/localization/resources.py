@@ -464,6 +464,104 @@ class Localization:
         return self.get_translation("cli.extension.statusTitle")
 
     @property
+    def cli_extension_listUpgradableHelp(self) -> str:
+        """只列出可更新的扩展
+
+        From cli.extension.listUpgradableHelp"""
+        return self.get_translation("cli.extension.listUpgradableHelp")
+
+    @property
+    def cli_extension_searchDescription(self) -> str:
+        """搜索扩展市场
+
+        From cli.extension.searchDescription"""
+        return self.get_translation("cli.extension.searchDescription")
+
+    @property
+    def cli_extension_searchKeywordHelp(self) -> str:
+        """关键字，留空列出全部可安装扩展
+
+        From cli.extension.searchKeywordHelp"""
+        return self.get_translation("cli.extension.searchKeywordHelp")
+
+    @property
+    def cli_extension_searchHeader(self) -> str:
+        """扩展市场：
+
+        From cli.extension.searchHeader"""
+        return self.get_translation("cli.extension.searchHeader")
+
+    @property
+    def cli_extension_refreshHelp(self) -> str:
+        """强制刷新扩展索引
+
+        From cli.extension.refreshHelp"""
+        return self.get_translation("cli.extension.refreshHelp")
+
+    @property
+    def cli_extension_installDescription(self) -> str:
+        """从扩展市场安装扩展
+
+        From cli.extension.installDescription"""
+        return self.get_translation("cli.extension.installDescription")
+
+    @property
+    def cli_extension_installTargetHelp(self) -> str:
+        """扩展标识，可附加 @版本，例如 Publisher.Extension@1.0.0
+
+        From cli.extension.installTargetHelp"""
+        return self.get_translation("cli.extension.installTargetHelp")
+
+    @property
+    def cli_extension_proxyHelp(self) -> str:
+        """下载产物时使用的代理地址前缀，例如 https://ghproxy.net/
+
+        From cli.extension.proxyHelp"""
+        return self.get_translation("cli.extension.proxyHelp")
+
+    @property
+    def cli_extension_uninstallDescription(self) -> str:
+        """卸载已安装的扩展
+
+        From cli.extension.uninstallDescription"""
+        return self.get_translation("cli.extension.uninstallDescription")
+
+    @property
+    def cli_extension_uninstallNameHelp(self) -> str:
+        """扩展标识或运行 id
+
+        From cli.extension.uninstallNameHelp"""
+        return self.get_translation("cli.extension.uninstallNameHelp")
+
+    @property
+    def cli_extension_upgradeDescription(self) -> str:
+        """升级已安装的扩展
+
+        From cli.extension.upgradeDescription"""
+        return self.get_translation("cli.extension.upgradeDescription")
+
+    @property
+    def cli_extension_upgradeTargetHelp(self) -> str:
+        """要升级的扩展标识；不指定时需配合 --all
+
+        From cli.extension.upgradeTargetHelp"""
+        return self.get_translation("cli.extension.upgradeTargetHelp")
+
+    @property
+    def cli_extension_upgradeAllHelp(self) -> str:
+        """升级全部可升级的扩展
+
+        From cli.extension.upgradeAllHelp"""
+        return self.get_translation("cli.extension.upgradeAllHelp")
+
+    @property
+    def cli_extension_updateIndexDescription(self) -> str:
+        """更新扩展索引
+
+        From cli.extension.updateIndexDescription"""
+        return self.get_translation("cli.extension.updateIndexDescription")
+
+    @property
     def cli_operator_description(self) -> str:
         """统一调用 Operator 方法，与游戏交互
 
@@ -1160,6 +1258,111 @@ class Localization:
         From extension.reloadRestarted"""
         template = self.get_translation("extension.reloadRestarted")
         return template.format(names=names)
+
+    @property
+    def extension_searchEmpty(self) -> str:
+        """没有匹配的扩展
+
+        From extension.searchEmpty"""
+        return self.get_translation("extension.searchEmpty")
+
+    def extension_searchTitle(self, count) -> str:
+        """找到 {count} 个可安装扩展
+
+        From extension.searchTitle"""
+        template = self.get_translation("extension.searchTitle")
+        return template.format(count=count)
+
+    def extension_installDone(self, identifier, version) -> str:
+        """已安装扩展 {identifier} {version}
+
+        From extension.installDone"""
+        template = self.get_translation("extension.installDone")
+        return template.format(identifier=identifier, version=version)
+
+    def extension_installFailed(self, identifier, error) -> str:
+        """安装扩展 {identifier} 失败：{error}
+
+        From extension.installFailed"""
+        template = self.get_translation("extension.installFailed")
+        return template.format(identifier=identifier, error=error)
+
+    def extension_uninstallDone(self, identifier) -> str:
+        """已卸载扩展 {identifier}
+
+        From extension.uninstallDone"""
+        template = self.get_translation("extension.uninstallDone")
+        return template.format(identifier=identifier)
+
+    def extension_uninstallFailed(self, identifier, error) -> str:
+        """卸载扩展 {identifier} 失败：{error}
+
+        From extension.uninstallFailed"""
+        template = self.get_translation("extension.uninstallFailed")
+        return template.format(identifier=identifier, error=error)
+
+    def extension_marketNotInstalled(self, name) -> str:
+        """扩展 '{name}' 未安装
+
+        From extension.marketNotInstalled"""
+        template = self.get_translation("extension.marketNotInstalled")
+        return template.format(name=name)
+
+    @property
+    def extension_marketBusy(self) -> str:
+        """任务或扩展正在运行，请先停止后再操作
+
+        From extension.marketBusy"""
+        return self.get_translation("extension.marketBusy")
+
+    @property
+    def extension_marketRollback(self) -> str:
+        """扩展加载失败，已回滚到安装前状态
+
+        From extension.marketRollback"""
+        return self.get_translation("extension.marketRollback")
+
+    @property
+    def extension_updateNeedTarget(self) -> str:
+        """请指定要升级的扩展，或使用 --all 升级全部
+
+        From extension.updateNeedTarget"""
+        return self.get_translation("extension.updateNeedTarget")
+
+    @property
+    def extension_updateNone(self) -> str:
+        """没有可升级的扩展
+
+        From extension.updateNone"""
+        return self.get_translation("extension.updateNone")
+
+    def extension_updateDone(self, count) -> str:
+        """已升级 {count} 个扩展
+
+        From extension.updateDone"""
+        template = self.get_translation("extension.updateDone")
+        return template.format(count=count)
+
+    def extension_updateIndexDone(self, count) -> str:
+        """扩展索引已更新，共 {count} 个扩展
+
+        From extension.updateIndexDone"""
+        template = self.get_translation("extension.updateIndexDone")
+        return template.format(count=count)
+
+    def extension_upgradableTitle(self, count) -> str:
+        """有 {count} 个扩展可升级
+
+        From extension.upgradableTitle"""
+        template = self.get_translation("extension.upgradableTitle")
+        return template.format(count=count)
+
+    @property
+    def extension_upgradableEmpty(self) -> str:
+        """没有可升级的扩展
+
+        From extension.upgradableEmpty"""
+        return self.get_translation("extension.upgradableEmpty")
 
     def operator_initFailed(self, error) -> str:
         """Operator 初始化失败: {error}
