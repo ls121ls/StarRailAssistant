@@ -117,7 +117,6 @@ class _StageOperator:
 class _StageStub:
     stage_transition = CurrencyWars.stage_transition
     STAGE_STATE_TIMEOUT = CurrencyWars.STAGE_STATE_TIMEOUT
-    FOLD_CONFIRM_TIMES = CurrencyWars.FOLD_CONFIRM_TIMES
     STAGE_DETECT_MAX_RETRIES = CurrencyWars.STAGE_DETECT_MAX_RETRIES
 
     def __init__(self, defeat: bool, followup_index: int = 5):

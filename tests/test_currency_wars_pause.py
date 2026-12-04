@@ -19,6 +19,7 @@ def _bare_cw(**attributes):
     task = CurrencyWars.__new__(CurrencyWars)
     task.operator = _FakeOperator()
     task.stopped_before_final_stage = False
+    task.stop_before_final_stage_enabled = False
     task.is_running = True
     task.selected_invest_environments = []
     task.selected_invest_strategies = []
@@ -30,7 +31,7 @@ def _bare_cw(**attributes):
 
 def test_stop_only_before_third_plane_final_stage():
     """只在 3-7 的备战阶段停止，2-7、3-6 都不能触发。"""
-    task = _bare_cw()
+    task = _bare_cw(stop_before_final_stage_enabled=True)
 
     assert FINAL_STAGE_ROUND == (3, 7)
     assert CurrencyWars._should_stop_before_final_stage(task, (3, 7)) is True
@@ -40,6 +41,14 @@ def test_stop_only_before_third_plane_final_stage():
 
     # 停止过一次后不再重复触发
     task.stopped_before_final_stage = True
+    assert CurrencyWars._should_stop_before_final_stage(task, (3, 7)) is False
+
+
+def test_stop_switch_defaults_to_off():
+    """配置默认关闭：即使到了 3-7 也不停止，由配置 currencyWars.stopBeforeFinalStage 控制。"""
+    task = _bare_cw()
+
+    assert task.stop_before_final_stage_enabled is False
     assert CurrencyWars._should_stop_before_final_stage(task, (3, 7)) is False
 
 

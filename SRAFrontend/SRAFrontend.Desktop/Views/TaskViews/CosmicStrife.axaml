@@ -160,6 +160,9 @@
                                                   IsChecked="{Binding CosmicStrifeConfig.IsCurrencyWarsSkipHarvestCrystals}" />
                                     <ToggleSwitch OnContent="{x:Static lang:Resources.CurrencyWarsSkipEquipText}"
                                                   IsChecked="{Binding CosmicStrifeConfig.IsCurrencyWarsSkipEquip}" />
+                                    <ToggleSwitch OnContent="{x:Static lang:Resources.CurrencyWarsStopBeforeFinalStageText}"
+                                                  ToolTip.Tip="{x:Static lang:Resources.CurrencyWarsStopBeforeFinalStageTooltip}"
+                                                  IsChecked="{Binding CosmicStrifeConfig.IsCurrencyWarsStopBeforeFinalStage}" />
                                 </StackPanel>
                             </Expander>
                         </StackPanel>

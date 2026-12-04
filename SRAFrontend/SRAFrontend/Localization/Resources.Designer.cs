@@ -1331,6 +1331,24 @@ namespace SRAFrontend.Localization {
         }
         
         /// <summary>
+        ///   Looks up a localized string similar to Stop before the final stage.
+        /// </summary>
+        public static string CurrencyWarsStopBeforeFinalStageText {
+            get {
+                return ResourceManager.GetString("CurrencyWarsStopBeforeFinalStageText", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to When enabled, automation stops at the preparation screen before the 3-7 boss of the third plane and emails this run's investments. The game stays on the preparation screen for manual play. Off by default; the final stage is not played automatically.
+        /// </summary>
+        public static string CurrencyWarsStopBeforeFinalStageTooltip {
+            get {
+                return ResourceManager.GetString("CurrencyWarsStopBeforeFinalStageTooltip", resourceCulture);
+            }
+        }
+        
+        /// <summary>
         ///   Looks up a localized string similar to Plane 1 strategy 1, Plane 1 strategy 2; Plane 2 strategy 1, Plane 2 strategy 2.
         /// </summary>
         public static string CurrencyWarsStrategyExamplePlaceholder {
@@ -3548,11 +3566,38 @@ namespace SRAFrontend.Localization {
         }
         
         /// <summary>
+        ///   Looks up a localized string similar to Show Overlay Border.
+        /// </summary>
+        public static string OverlayBorderText {
+            get {
+                return ResourceManager.GetString("OverlayBorderText", resourceCulture);
+            }
+        }
+        
+        /// <summary>
         ///   Looks up a localized string similar to Overlay Show Debug Info.
         /// </summary>
         public static string OverlayDebugInfoText {
             get {
                 return ResourceManager.GetString("OverlayDebugInfoText", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Show Overlay Logs.
+        /// </summary>
+        public static string OverlayLogText {
+            get {
+                return ResourceManager.GetString("OverlayLogText", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Overlay.
+        /// </summary>
+        public static string OverlayText {
+            get {
+                return ResourceManager.GetString("OverlayText", resourceCulture);
             }
         }
         

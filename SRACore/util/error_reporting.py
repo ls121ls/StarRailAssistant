@@ -1,7 +1,7 @@
-"""后端错误上报：把未处理异常发送到 MyAPI 错误监控接口。
+"""后端错误上报：把未处理异常发送到 YumeMiZuki v1 上报接口。
 
-与前端 ``ReportService.ReportError`` 使用同一套上报契约：
-- ``/s/api/error/report`` 为匿名接口，服务端按 IP 限流并做短时去重；
+与前端 ``ReportService.ReportError`` 使用同一套 v1 契约：
+- ``/s/api/v1/ingest/errors`` 使用 ``X-Api-Key`` 识别应用，服务端计算指纹并短时去重；
 - 上报失败只写 debug 日志，绝不影响主流程；
 - 设备标识复用 ``%APPDATA%/SRA/profile.txt``，与前端上报保持同一设备。
 """
@@ -20,14 +20,18 @@ from pathlib import Path
 
 from loguru import logger
 
-from SRACore.util.const import AppDataDir, VERSION
+from SRACore.util.const import AppDataDir, LogsDir, VERSION
 
-_REPORT_URL = "https://shasnow.top/s/api/error/report"
+REPORT_API_URL = "https://shasnow.top/s/api"
+REPORT_API_KEY = "ymz_app_wj2bqOUVK6RZ62cItQBV9xvdeqnAv9suyCzcGkK-5OU"
+_REPORT_URL = f"{REPORT_API_URL}/v1/ingest/errors"
 _MAX_ERROR_TYPE = 128
 _MAX_MESSAGE = 512
 _MAX_STACK_TRACE = 8000
 _MAX_SOURCE = 32
 _MAX_OS_VERSION = 128
+_MAX_RECENT_LOGS = 16000
+_RECENT_LOG_LINES = 100
 _REPORT_TIMEOUT = 3
 
 _installed = False
@@ -67,7 +71,6 @@ def report_exception(exception: BaseException, source: str = "unhandled") -> Non
     try:
         payload = {
             "deviceId": get_device_id(),
-            "appId": "SRA",
             "appVersion": VERSION,
             "errorType": _truncate(
                 f"{type(exception).__module__}.{type(exception).__qualname__}", _MAX_ERROR_TYPE
@@ -76,6 +79,7 @@ def report_exception(exception: BaseException, source: str = "unhandled") -> Non
             "stackTrace": _truncate(_format_stack(exception), _MAX_STACK_TRACE),
             "source": _truncate(source, _MAX_SOURCE),
             "osVersion": _truncate(platform.platform(), _MAX_OS_VERSION),
+            "recentLogs": _read_recent_logs(),
             "timestamp": int(time.time()),
         }
         response_status, response_body = _post_json(_REPORT_URL, payload)
@@ -113,6 +117,25 @@ def install_error_reporting() -> None:
     threading.excepthook = _thread_excepthook
 
 
+def _read_recent_logs() -> str:
+    """读取当前日志文件末尾的最近 100 行；读取失败时返回空字符串。"""
+    try:
+        candidates = [path for path in LogsDir.glob("SRA*.log") if path.is_file()]
+        if not candidates:
+            return ""
+        log_path = max(candidates, key=lambda path: path.stat().st_mtime)
+        size = log_path.stat().st_size
+        # 只读文件末尾，避免把整天的大日志全部载入内存
+        read_size = min(size, 256 * 1024)
+        with log_path.open("rb") as log_file:
+            log_file.seek(size - read_size)
+            text = log_file.read().decode("utf-8", errors="replace")
+        lines = text.splitlines()[-_RECENT_LOG_LINES:]
+        return _truncate("\n".join(lines), _MAX_RECENT_LOGS)
+    except OSError:
+        return ""
+
+
 def _post_json(url: str, payload: dict) -> tuple[int, str]:
     """最小化 POST 实现：不依赖通知模块，避免异常处理器引入额外导入。"""
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -123,6 +146,7 @@ def _post_json(url: str, payload: dict) -> tuple[int, str]:
         headers={
             "Content-Type": "application/json",
             "User-Agent": f"StarRailAssistant/{VERSION}",
+            "X-Api-Key": REPORT_API_KEY,
         },
     )
     try:
@@ -145,4 +169,4 @@ def _truncate(value: str, limit: int) -> str:
     return value if len(value) <= limit else value[:limit]
 
 
-__all__ = ["get_device_id", "report_exception", "install_error_reporting"]
+__all__ = ["REPORT_API_KEY", "REPORT_API_URL", "get_device_id", "report_exception", "install_error_reporting"]

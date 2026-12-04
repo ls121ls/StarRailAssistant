@@ -522,6 +522,15 @@
     <data name="OverlayDebugInfoText" xml:space="preserve">
         <value>叠加层显示调试信息</value>
     </data>
+    <data name="OverlayText" xml:space="preserve">
+        <value>叠加层</value>
+    </data>
+    <data name="OverlayBorderText" xml:space="preserve">
+        <value>显示叠加层边框</value>
+    </data>
+    <data name="OverlayLogText" xml:space="preserve">
+        <value>显示叠加层日志</value>
+    </data>
     <data name="EnterCdkText" xml:space="preserve">
         <value>Enter You CDK</value>
     </data>
@@ -1540,6 +1549,12 @@
     </data>
     <data name="CurrencyWarsSkipEquipText" xml:space="preserve">
         <value>跳过穿戴装备</value>
+    </data>
+    <data name="CurrencyWarsStopBeforeFinalStageText" xml:space="preserve">
+        <value>最终关卡前停止任务</value>
+    </data>
+    <data name="CurrencyWarsStopBeforeFinalStageTooltip" xml:space="preserve">
+        <value>开启后，进入第三位面 3-7 首领前的备战阶段时停止自动化，并邮件汇报本局的投资环境与投资策略；游戏停留在备战界面，可直接人工接手。默认关闭，不会自动打完最后一关。</value>
     </data>
     <data name="AfterTasksCompleteText" xml:space="preserve">
         <value>任务完成后</value>

@@ -45,8 +45,6 @@ class CurrencyWarsPage(enum.IntEnum):
 BATTLE_WAIT_TIMEOUT = 600
 # 「第三位面最后一个关卡」的备战阶段：进入该关卡前直接停止任务，并邮件汇报本局投资情况
 FINAL_STAGE_ROUND = (3, 7)
-# 是否启用「最终关卡前停止任务」。需要全程托管时改成 False 即可
-STOP_BEFORE_FINAL_STAGE = True
 # ---- 无人值守告警阈值（秒），触发后发邮件提醒 ----
 # 监控线程检查间隔
 WATCHDOG_INTERVAL_SECONDS = 30
@@ -197,10 +195,6 @@ class CurrencyWars(Executable):
     # 三个投资环境等分屏幕宽度，点第 i 个的横坐标是 0.25 * (i + 1)
     INVEST_ENV_CLICK_Y = 0.27
 
-    # FOLD（无）状态下需要连续识别到多少次才认定为真的回到备战界面。
-    # 战斗结束后画面还在过渡时，偶尔只有「收起」图标能被匹配到，单次命中就终止
-    # 会抢跑跳过刚弹出的遭遇节点/补给阶段界面。
-    FOLD_CONFIRM_TIMES = 5
     # 连续多少次未能识别到任何关卡状态（且无特殊事件可处理）后终止关卡切换，
     # 避免停在未知界面时无限点商店空转（每次约 15 秒识别超时）。
     STAGE_DETECT_MAX_RETRIES = 10
@@ -238,6 +232,8 @@ class CurrencyWars(Executable):
         self.is_game_over = False
         self.skip_current_round = False  # 前台无角色时跳过本轮剩余流程，直接刷新角色并开始新一轮
         self.stopped_before_final_stage = False  # 是否已在最终关卡前主动停止任务
+        # 是否在最终关卡（3-7）前停止任务，由配置 currencyWars.stopBeforeFinalStage 控制，默认关闭
+        self.stop_before_final_stage_enabled = False
         self.selected_invest_environments: list[str] = []  # 本局选过的投资环境
         self.selected_invest_strategies: list[str] = []  # 本局选过的投资策略
         self.invest_strategy_misses = 0  # 未命中候选、按收藏卡/中间卡兜底的次数
@@ -957,7 +953,7 @@ class CurrencyWars(Executable):
 
     def _should_stop_before_final_stage(self, current_round: tuple[int, int]) -> bool:
         """是否应在「第三位面最后一个关卡」的备战阶段停止任务"""
-        if not STOP_BEFORE_FINAL_STAGE or self.stopped_before_final_stage:
+        if not self.stop_before_final_stage_enabled or self.stopped_before_final_stage:
             return False
         return tuple(current_round) == FINAL_STAGE_ROUND
 
@@ -1718,7 +1714,6 @@ class CurrencyWars(Executable):
         img_list = [cfg[0] for cfg in stage_config]
 
         prev_stage_name: StageName | None = None
-        fold_hits = 0  # 连续识别到 FOLD（无）的次数
         no_stage_retries = 0  # 连续未识别到任何关卡的次数
         while True:  # 用无限循环 + 内部break控制退出
             stage_index, _ = self.operator.wait_any_img(img_list, timeout=self.STAGE_STATE_TIMEOUT, interval=1)
@@ -1753,19 +1748,10 @@ class CurrencyWars(Executable):
             img_path, stage_name, handle_func = stage_config[stage_index]
 
             # FOLD（无）表示已回到备战界面、本轮没有待处理的关卡；
-            # 要求连续命中才认定，避免过渡画面里的「收起」抢跑跳过真正的关卡界面
-            if stage_name == StageName.FOLD:
-                # 特殊事件界面同样带「收起」按钮，且战斗结束后事件界面是延迟弹出的：
-                # 若直接当作 FOLD 终止，会漏掉事件处理完才出现的遭遇节点界面，导致后续流程卡死
-                if self.handle_special_event():
-                    fold_hits = 0
-                    continue
-                fold_hits += 1
-                if fold_hits < self.FOLD_CONFIRM_TIMES:
-                    logger.debug(f"识别到无状态（{fold_hits}/{self.FOLD_CONFIRM_TIMES}），继续等待确认")
-                    continue
-            else:
-                fold_hits = 0
+            # 特殊事件界面同样带「收起」按钮，且战斗结束后事件界面是延迟弹出的：
+            # 若直接当作 FOLD 终止，会漏掉事件处理完才出现的遭遇节点界面，导致后续流程卡死
+            if stage_name == StageName.FOLD and self.handle_special_event():
+                continue
 
             logger.info(f"检测到状态：{stage_name}({img_path})")
 
@@ -2318,6 +2304,14 @@ class CurrencyWars(Executable):
             if coins < 4:
                 logger.info(f"金币不足4（当前{coins}），退出购物循环")
                 break
+
+            # 非超频模式：检查金币是否满足保留要求（预判刷新后结果）
+            if not self.is_overclock:
+                # 最小保留数校验：当前金币 < 最小保留数 → 直接退出
+                if coins < self.min_coins:
+                    logger.info(f"当前金币 {coins} 小于最低保留数量 {self.min_coins}，退出购物循环")
+                    break
+                
             # 等级大于3且小于最低等级：升级
             if 3 < level < self.min_level:
                 logger.info(f"等级{level}大于3且小于最低等级{self.min_level}，执行升级操作")
@@ -2336,13 +2330,6 @@ class CurrencyWars(Executable):
                 spent = purchase_target_character(cs, coins)
                 purchased = spent > 0
                 coins -= spent  # 用角色费用扣减，避免为一次购买重新识别金币
-
-            # 非超频模式：检查金币是否满足保留要求（预判刷新后结果）
-            if not self.is_overclock:
-                # 最小保留数校验：当前金币 < 最小保留数 → 直接退出
-                if coins < self.min_coins:
-                    logger.info(f"当前金币 {coins} 小于最低保留数量 {self.min_coins}，退出购物循环")
-                    break
 
             # 执行刷新（仅当预判后金币足够时才会走到这里）
             self.operator.press_key('d')
@@ -2399,16 +2386,30 @@ class CurrencyWars(Executable):
                 logger.warning(f"无法解析最大队伍人数：{result[-1][1]}")
 
     def load_strategy(self, name: str):
-        """加载攻略文件"""
-        if not name.strip():
+        """加载攻略文件。
+
+        支持攻略名（自动补全目录与后缀）或 JSON 完整路径；文件缺失或内容损坏时
+        回退到默认攻略，避免攻略被删除（如升级后自定义攻略未迁移）导致任务直接崩溃。
+        """
+        if not name or not name.strip():
             logger.warning("未指定攻略文件名，将使用默认策略")
             name = "template"
+        name = name.strip()
         if ".json" in name:
             path = name
         else:
             path = f"tasks/currency_wars/strategies/{name}.json"
-        with open(path, "r", encoding="utf-8") as f:
-            strategy_data: dict[str, Any] = json.load(f)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                strategy_data: dict[str, Any] = json.load(f)
+        except (OSError, json.JSONDecodeError, ValueError) as e:
+            default_path = "tasks/currency_wars/strategies/template.json"
+            if path == default_path:
+                raise RuntimeError(f"默认攻略文件不可用：{default_path}（{e}）") from e
+            logger.error(f"加载攻略失败，回退到默认攻略：{path}（{e}）")
+            logger.warning("攻略可能已被删除（例如升级后自定义攻略未迁移），请在配置中重新选择或重新导入。")
+            with open(default_path, "r", encoding="utf-8") as f:
+                strategy_data = json.load(f)
         strategy_title = strategy_data.get("title", "")
         description = strategy_data.get("description", "")
         self.min_coins = strategy_data.get("min_coins", 40)

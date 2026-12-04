@@ -6,8 +6,8 @@
 >
 > **基准**
 >
-> - 上游：`upstream/main @ b6fb145`（`v2.28.0-beta.5`）
-> - 本地：合并上游 v2.28.0-beta.5 之后的 `main`（本文档随合并提交同步更新）
+> - 上游：`upstream/main @ 3d2a4db`（`v2.28.0-beta.6` 及其后的 3 个功能提交）
+> - 本地：合并上游 `3d2a4db` 之后的 `main`（本文档随合并提交同步更新）
 > - 生成方式：`git diff upstream/main` / 方法级 AST 对比
 >
 > **维护**：每次合并上游后，重新跑一遍第 4 节的差异清单，增删功能项。
@@ -77,7 +77,7 @@ dotnet build SRAFrontend/SRAFrontend.sln -c Debug
 | F03 | 刷到理想开局后打完整局，并按配置次数打满（每局重新刷） | 后端 | `RerollStart.py`、`CurrencyWars.py` | 核心（行为变更） |
 | F04 | 投资策略卡危害判断与安全兜底 | 后端 | `shared_constants.py`、`invest_cards.py` | 核心 |
 | F05 | 投资环境按攻略推荐挑选 | 后端 | `CurrencyWars.py`、`RerollStart.py` | 核心 |
-| F06 | 3-7 最终关前停止并邮件汇报 | 后端 | `CurrencyWars.py` | 可配置 |
+| F06 | 3-7 最终关前停止并邮件汇报（配置项，默认关闭） | 后端 + 前端 | `CurrencyWars.py`、`TasksConfig.cs`、`CosmicStrife.axaml` | 可配置 |
 | F07 | 无人值守看门狗（四类告警） | 后端 | `CurrencyWars.py`、`alerts.py` | 建议保留 |
 | F08 | 「挑战失败」界面识别 | 后端 | `CurrencyWars.py` | 建议保留 |
 | F09 | 启动时战斗等待 / 继续进度 | 后端 | `CurrencyWars.py` | 建议保留 |
@@ -333,14 +333,26 @@ INVEST_ENV_CLICK_Y    = 0.27    # 环境卡片的点击高度
 
 ### F06 3-7 最终关前停止并邮件汇报
 
-**目的**：默认在第三位面最后一个关卡（3-7 首领）备战阶段停止任务，把游戏留在备战界面，
+**目的**：可选地在第三位面最后一个关卡（3-7 首领）备战阶段停止任务，把游戏留在备战界面，
 并邮件汇报本局已选的投资环境与投资策略，便于人工接手。
+
+**开关（本地新增配置项，默认关闭）**
+
+| 层 | 名称 |
+|---|---|
+| JSON 配置 | `CosmicStrife.currencyWars.stopBeforeFinalStage`（bool，缺省 `false`） |
+| C# 模型 | `CosmicStrifeConfig.IsCurrencyWarsStopBeforeFinalStage`（`TasksConfig.cs`） |
+| Python 模型 | `config.CosmicStrife.isCurrencyWarsStopBeforeFinalStage`（`npm run modelgen` 生成） |
+| 任务属性 | `CurrencyWars.stop_before_final_stage_enabled`（`__init__` 默认 `False`） |
+| 前端 | 货币战争「高级设置」Expander 里的「最终关卡前停止任务」ToggleSwitch |
+
+> 早期版本是模块级常量 `STOP_BEFORE_FINAL_STAGE = True`（硬编码开启、必须改代码）。
+> 现在常量已删除，改由配置控制，默认 `false`：**不开启就会自动打完 3-7**。
 
 **常量**
 
 ```python
 FINAL_STAGE_ROUND = (3, 7)
-STOP_BEFORE_FINAL_STAGE = True     # 需要全程托管时改 False
 ```
 
 **实现**
@@ -349,7 +361,7 @@ STOP_BEFORE_FINAL_STAGE = True     # 需要全程托管时改 False
    - ROI 1：`(0.105, 0.02, 0.18, 0.135)`
    - ROI 2：`(0.205, 0.02, 0.285, 0.105)`
    - `re.search(r"([1-9])-([1-9])")`
-2. `_should_stop_before_final_stage(round)`：`STOP_BEFORE_FINAL_STAGE` 且未停止过且 `== FINAL_STAGE_ROUND`
+2. `_should_stop_before_final_stage(round)`：`stop_before_final_stage_enabled` 且未停止过且 `== FINAL_STAGE_ROUND`
 3. `stop_before_final_stage(round)`
    - `stopped_before_final_stage = True`、`is_running = False`
    - `_invest_summary()` 拼投资环境/策略（含「有 N 次没刷到候选策略」备注）
@@ -357,8 +369,10 @@ STOP_BEFORE_FINAL_STAGE = True     # 需要全程托管时改 False
    - 置位 `operator.stop_event`，任务队列不再执行后续任务
 4. `game_loop` 两处检查：循环开始前（继续存档）与每轮结束后
 5. `_run()` 结尾：`stopped_before_final_stage` 时跳过 `handle_ending()`，返回 `not _is_stop_requested()`
+6. `CosmicStrifeTask.run()`：常规与刷开局两条分支都把配置赋给
+   `cw_task/rs_task.stop_before_final_stage_enabled`
 
-**对应测试**：`test_currency_wars_pause.py`
+**对应测试**：`test_currency_wars_pause.py`（含默认关闭用例）
 
 ---
 
@@ -922,9 +936,9 @@ tests/test_cw_shopping_ocr.py
 | `tasks/StartGameTask.py` | F17（游戏路径回退） |
 | `tasks/currency_wars/characters.py` | F12（`equip_count`、阿哈 4 费） |
 | `SRAFrontend/SRAFrontend/Models/Strategy.cs` | F01/F14 |
-| `SRAFrontend/SRAFrontend/Models/TasksConfig.cs` | F14（两个 Auto 字段） |
+| `SRAFrontend/SRAFrontend/Models/TasksConfig.cs` | F06/F14（两个 Auto 字段） |
 | `SRAFrontend/SRAFrontend.Desktop/ViewModels/TaskPageViewModel.cs` | F14/F26 |
-| `SRAFrontend/SRAFrontend.Desktop/Views/TaskViews/CosmicStrife.axaml` | F14/F15/F26 |
+| `SRAFrontend/SRAFrontend.Desktop/Views/TaskViews/CosmicStrife.axaml` | F06/F14/F15/F26 |
 | `SRAFrontend/SRAFrontend/Localization/Resources*` | F15/F26 |
 | `SRAFrontend/SRAFrontend.Desktop/ViewModels/HomePageViewModel.cs` | F16 |
 | `SRAFrontend/SRAFrontend.Desktop/Views/HomePageView.axaml(.cs)` | F16 |
@@ -963,7 +977,7 @@ tasks/currency_wars/strategies/template3.json
 1. **共享数据与模块**：F04（`shared_constants.py`、`invest_cards.py`）、F23（攻略 JSON）、F24（测试）
 2. **主任务基础修复**：F11（金币/人口）→ F12（角色/装备）→ F10（商店）→ F09（战斗等待）→ F08（挑战失败）
 3. **投资链路**：F02（语法）→ F05（环境）→ F01（推荐注入）→ F03（每局刷开局 + 打完整局 + 打满次数）
-4. **停止与告警**：F06（3-7 停止）→ F07（看门狗）→ F18（邮件）
+4. **停止与告警**：F06（3-7 停止，`currencyWars.stopBeforeFinalStage` 默认 false）→ F07（看门狗）→ F18（邮件）
 5. **分发层**：F13（参数与注入顺序）
 6. **前端**：F14（模型 + ViewModel）→ F15（提示/资源）→ F26（目录按钮）→ `npm run modelgen`
 7. **启动与 UI**：F17、F16
@@ -987,7 +1001,7 @@ tasks/currency_wars/strategies/template3.json
   tests/test_currency_wars_pause.py \
   tests/test_cw_shopping_ocr.py \
   tests/test_currency_wars_reroll_rounds.py -q
-# 期望：107 passed
+# 期望：108 passed
 ```
 
 **全量（约 50 秒）**
@@ -995,7 +1009,7 @@ tasks/currency_wars/strategies/template3.json
 ```bash
 .venv/Scripts/python.exe -m pytest tests/ -q \
   --deselect tests/test_russian_localization.py::test_trailblaze_power_level_names_follow_interface_language
-# 期望：223 passed, 2 skipped
+# 期望：224 passed, 2 skipped
 ```
 
 > 被 deselect 的用例是上游 `trailblaze_power.toml` 新增关卡「戏剧中人」缺三语翻译，
@@ -1015,7 +1029,8 @@ dotnet build SRAFrontend/SRAFrontend.sln -c Debug
 1. 切换攻略 → 投资环境/策略输入框立即变成该攻略推荐值
 2. 手改投资策略 → 重启界面 → 不会被自动覆盖；切换另一份攻略 → 被覆盖
 3. 刷开局 `?A|?B` → 刷不到不重开，三选一优先 A
-4. 3-7 备战 → 任务停止、邮件收到投资摘要、游戏留在备战界面
+4. 开启「最终关卡前停止」后跑到 3-7 备战 → 任务停止、邮件收到投资摘要、游戏留在备战界面；
+   关闭时（默认）应自动进入 3-7 打完再结算
 
 ---
 
@@ -1035,8 +1050,9 @@ dotnet build SRAFrontend/SRAFrontend.sln -c Debug
    只改 C# 不跑生成，会出现「C# 有字段、Python 模型没有」——`extra="allow"` 不报错，
    但后端写回配置时静默丢键。
 
-4. **`STOP_BEFORE_FINAL_STAGE = True` 是行为开关**
-   默认在 3-7 前停止。要全程托管改 `False`，不要删常量。
+4. **3-7 前停止是配置项，不是常量**
+   `currencyWars.stopBeforeFinalStage`（默认 `false`）→ `CurrencyWars.stop_before_final_stage_enabled`。
+   旧的模块常量 `STOP_BEFORE_FINAL_STAGE` 已删除，重建时不要再加回来，也不要写死 `True`。
 
 5. **挑战失败判定必须带「小队生命值为 0」**
    正常通关也会显示「对局评价」，只匹配标题会把通关误判成失败。
@@ -1075,3 +1091,8 @@ dotnet build SRAFrontend/SRAFrontend.sln -c Debug
     失败结算界面的「挑战失败」完全符合这三个条件，会被误判成事件弹窗而点空。
     因此 `_handle_defeat_screen()` 必须先执行并直接 `return`，然后才轮到上游的事件兜底
     （见 F08 与 `tests/test_currency_wars_defeat_recovery.py`）。
+
+14. **上游 beta.6 删除了 `FOLD_CONFIRM_TIMES`**
+    备战界面检测重构去掉了「连续 5 次 FOLD 才确认」的逻辑。本地
+    `tests/test_currency_wars_defeat_recovery.py::_StageStub` 曾引用该常量，
+    合并后要同步删掉，否则测试直接 `AttributeError`。

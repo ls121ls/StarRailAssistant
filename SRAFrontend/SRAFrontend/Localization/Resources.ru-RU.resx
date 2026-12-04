@@ -529,6 +529,15 @@
   <data name="OverlayDebugInfoText" xml:space="preserve">
     <value>Отладочные данные в оверлее</value>
   </data>
+  <data name="OverlayText" xml:space="preserve">
+    <value>Оверлей</value>
+  </data>
+  <data name="OverlayBorderText" xml:space="preserve">
+    <value>Показывать рамку оверлея</value>
+  </data>
+  <data name="OverlayLogText" xml:space="preserve">
+    <value>Показывать журнал оверлея</value>
+  </data>
   <data name="EnterCdkText" xml:space="preserve">
     <value>Введите CDK</value>
   </data>
@@ -1544,6 +1553,12 @@
     </data>
     <data name="CurrencyWarsSkipEquipText" xml:space="preserve">
         <value>Не надевать снаряжение автоматически</value>
+    </data>
+    <data name="CurrencyWarsStopBeforeFinalStageText" xml:space="preserve">
+        <value>Остановка перед финальным этапом</value>
+    </data>
+    <data name="CurrencyWarsStopBeforeFinalStageTooltip" xml:space="preserve">
+        <value>Если включено, автоматизация останавливается на экране подготовки перед боссом 3-7 третьей плоскости и отправляет отчёт об инвестициях этого забега на почту. Игра остаётся на экране подготовки для ручного продолжения. По умолчанию выключено, последний этап не проходится автоматически.</value>
     </data>
     <data name="AfterTasksCompleteText" xml:space="preserve">
         <value>После выполнения задач</value>

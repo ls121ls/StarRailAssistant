@@ -270,6 +270,11 @@ public partial class CosmicStrifeConfig : ObservableObject, IJsonOnDeserialized
     [property: Description("跳过穿戴装备：不自动为攻略角色点推荐装备")]
     private bool _isCurrencyWarsSkipEquip;
 
+    [ObservableProperty]
+    [property: JsonPropertyName("currencyWars.stopBeforeFinalStage")]
+    [property: Description("最终关卡前停止任务：进入第三位面 3-7 首领前的备战阶段时停止自动化并邮件汇报本局投资，默认关闭")]
+    private bool _isCurrencyWarsStopBeforeFinalStage;
+
     // 以下为本地补充字段：记录「自动带入」的原始值，用于区分手动修改，随攻略刷新时不覆盖手写内容。
     [ObservableProperty]
     [property: JsonPropertyName("currencyWars.reroll.investEnvironmentsAuto")]

@@ -49,6 +49,9 @@ class CosmicStrifeTask(BaseTask):
             equip=self.config.CosmicStrife.isCurrencyWarsSkipEquip,
         )
 
+        # 高级设置：是否在第三位面最终关卡（3-7）前停止任务，默认关闭
+        stop_before_final_stage = self.config.CosmicStrife.isCurrencyWarsStopBeforeFinalStage
+
         if self.config.CosmicStrife.isCurrencyWarsRerollEnabled:
             # noinspection PyAttributeOutsideInit
             self.notify = False  # 刷开局时关闭任务通知
@@ -63,6 +66,7 @@ class CosmicStrifeTask(BaseTask):
             # 刷开局的博弈类型沿用模式选择：0=标准博弈，1=超频博弈
             rs_task.set_overclock(cw_mode == 1)
             rs_task.set_skip_options(**skip_options)
+            rs_task.stop_before_final_stage_enabled = stop_before_final_stage
             rs_task.load_strategy(strategy)
             rs_task.set_boss_name(self.config.CosmicStrife.currencyWarsRerollBossNames)
             rs_task.set_encounter_partner(self.config.CosmicStrife.currencyWarsRerollPartners)
@@ -90,6 +94,7 @@ class CosmicStrifeTask(BaseTask):
             if cw_mode == 1:  # 超频博弈
                 cw_task.set_overclock(True)
             cw_task.set_skip_options(**skip_options)
+            cw_task.stop_before_final_stage_enabled = stop_before_final_stage
             if not cw_task.run():
                 logger.error("旷宇纷争-货币战争任务失败")
                 return False
