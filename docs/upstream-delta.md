@@ -6,8 +6,8 @@
 >
 > **基准**
 >
-> - 上游：`upstream/main @ d0e59fb`（`v2.28.0-beta.7` 及其后的扩展市场提交）
-> - 本地：合并上游 `3d2a4db` 之后的 `main`（本文档随合并提交同步更新）
+> - 上游：`upstream/main @ c001f1b`（`v2.28.0-beta.7`）
+> - 本地：合并上游 `c001f1b` 之后的 `main`（本文档随合并提交同步更新）
 > - 生成方式：`git diff upstream/main` / 方法级 AST 对比
 >
 > **维护**：每次合并上游后，重新跑一遍第 4 节的差异清单，增删功能项。
@@ -1106,3 +1106,13 @@ dotnet build SRAFrontend/SRAFrontend.sln -c Debug
     没清 `extension_registry`，会残留到后续用例，让
     `test_russian_localization.py` 按俄语检查扩展文案时命中中文回退。
     `finally` 里要同时 `extension_registry._storage.pop(...)`。
+
+16. **`is_placed` 只在 `game_loop()` 正常收尾时清零**
+    `reset_character()` 位于 `game_loop()` 的 `while` 之后，本局因
+    `ThreadStoppedError`／异常中断时不会执行。`get_on_field_area()` 只把**读到的**
+    角色置 `is_placed = True`，不会把「读不到但内存里还是 True」的角色清回 False；
+    真正做这一步的是 `refresh_character()`，而它只在 `run_times % 2 == 0` 才跑。
+    因此上一局中断后新开一局，`place_character()` 会把上一局在场的**攻略角色**
+    当成「已放置」永久跳过，前台空格就被非攻略角色占掉。
+    重启一次程序（或让任务正常结束一局）即可恢复；排查时先看
+    `当前前台角色` 与 `放置前台角色` 两段日志是否对得上。
