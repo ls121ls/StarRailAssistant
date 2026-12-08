@@ -913,6 +913,7 @@ class CurrencyWars(Executable):
         while self.is_running:
             self._mark_progress()
             self.harvest_crystals()
+            self.handle_special_event()
             self.get_in_hand_area(True)  # 更新备战席信息
             self.handle_characters_updated()
             self.update_max_team_size()
@@ -1281,8 +1282,14 @@ class CurrencyWars(Executable):
         ocr_from_x, ocr_from_y, ocr_to_x, ocr_to_y = (0.775, 0.185, 0.880, 0.258)
 
         def ocr_fragments(rows):
-            # 空位背景常被误识别为「1」等数字/符号，只保留包含文字的片段
-            return [item for item in rows or () if re.search(r"[^\W\d_]", item[1])]
+            # 空位背景常被误识别为「1」等数字/符号，只保留包含文字的片段；
+            # 背景装饰还可能被识别成单个非汉字字母（如「V」），这类单字符片段同样丢弃。
+            # 不能要求「必须含汉字」：Archer、Saber 等角色名本身就是英文。
+            return [
+                item for item in rows or ()
+                if re.search(r"[^\W\d_]", item[1]) and (
+                    len(item[1].strip()) > 1 or re.search(r"[\u4e00-\u9fff]", item[1]))
+            ]
 
         def ocr_name(rows) -> str:
             """按上游 v2.25.2 的逐行拼接得到角色名，主/备 OCR 区域统一走这条路径。"""

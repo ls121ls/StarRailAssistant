@@ -6,8 +6,8 @@
 >
 > **基准**
 >
-> - 上游：`upstream/main @ c001f1b`（`v2.28.0-beta.7`）
-> - 本地：合并上游 `c001f1b` 之后的 `main`（本文档随合并提交同步更新）
+> - 上游：`upstream/main @ 98d1306`（`v2.28.0-beta.7` 之后的 3 个提交）
+> - 本地：合并上游 `98d1306` 之后的 `main`（本文档随合并提交同步更新）
 > - 生成方式：`git diff upstream/main` / 方法级 AST 对比
 >
 > **维护**：每次合并上游后，重新跑一遍第 4 节的差异清单，增删功能项。
@@ -1001,7 +1001,7 @@ tasks/currency_wars/strategies/template3.json
   tests/test_currency_wars_pause.py \
   tests/test_cw_shopping_ocr.py \
   tests/test_currency_wars_reroll_rounds.py -q
-# 期望：108 passed
+# 期望：110 passed
 ```
 
 **全量（约 50 秒）**
@@ -1009,7 +1009,8 @@ tasks/currency_wars/strategies/template3.json
 ```bash
 .venv/Scripts/python.exe -m pytest tests/ -q \
   --deselect tests/test_russian_localization.py::test_trailblaze_power_level_names_follow_interface_language
-# 期望：224 passed, 2 skipped
+# 期望：275 passed, 1 failed, 2 skipped
+# （唯一失败为上游俄语关卡名数据缺口，与本地功能无关）
 ```
 
 > 被 deselect 的用例是上游 `trailblaze_power.toml` 新增关卡「戏剧中人」缺三语翻译，
@@ -1116,3 +1117,24 @@ dotnet build SRAFrontend/SRAFrontend.sln -c Debug
     当成「已放置」永久跳过，前台空格就被非攻略角色占掉。
     重启一次程序（或让任务正常结束一局）即可恢复；排查时先看
     `当前前台角色` 与 `放置前台角色` 两段日志是否对得上。
+
+17. **角色名片段过滤是本地抽出的统一入口 `ocr_fragments()`**
+    上游在 `_get_character_in_area()` 里内联维护这段过滤（近期又加了「单字符
+    非汉字片段丢弃」，例如空位背景被识别成「A」时不能与上一行拼成「反击A」）。
+    本地把它抽成函数，主 OCR 与备用 OCR 共用同一套规则，避免两条路径判定不一致。
+    合并上游时**把上游的新规则搬进 `ocr_fragments()`，不要改回内联写法**，
+    否则备用区域那条路会漏掉新规则。对应测试：
+    `test_currency_wars_equipment_and_guard.py::test_single_letter_noise_is_not_glued_to_character_name`。
+
+18. **前台被非攻略角色占据通常不是 bug**
+    `place_character()` 与上游逐字相同，它**不看攻略名单**，只按角色的默认站位
+    （`OnField` / `OnOffField` → 前台，`OffField` → 后台）决定放哪；攻略只负责
+    设 `priority`（on_field/off_field 各 `99-i`，非攻略角色 `priority = 费用`）。
+    因此：
+    - 非攻略的前台角色只要有空位就先占住，之后才可能被更高 priority 的角色替换；
+    - `load_strategy()` 会把攻略 `off_field` 角色的 `position` 强制设为 `OffField`，
+      它们**永远不会去前台**——即使 priority 高达 93~99，也替换不了前台 2 费的非攻略角色；
+    - 攻略 `on_field` 只有 4 个名额，若核心角色（如阿格莱雅、风堇）整局没刷出，
+      前台必然长期保留非攻略角色，且非攻略角色之间还会按费用互相顶替
+      （日志里的「流萤替换灵砂」「银狼LV.999 替换托帕&账账」都是这个规则）。
+    排查时先确认攻略 `on_field` 角色是否真的到手，再看 `is_placed` 残留（第 16 条）。

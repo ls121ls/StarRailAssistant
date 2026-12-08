@@ -297,6 +297,49 @@ def test_equip_skipped_when_equip_flag_disabled():
     assert stub.operator.clicked_boxes == []
 
 
+class _MultiFragmentOperator(_ScanOperator):
+    """模拟 RapidOCR 把一个槽位切成多个文本框（含空位背景噪声）。"""
+
+    def __init__(self, fragments: list[str]):
+        super().__init__(name=None)
+        self.fragments = fragments
+
+    def ocr(self, **kwargs):
+        return [
+            ([[0, i * 40], [100, i * 40], [100, i * 40 + 20], [0, i * 40 + 20]], text, 1.0)
+            for i, text in enumerate(self.fragments)
+        ]
+
+
+def test_single_letter_noise_is_not_glued_to_character_name():
+    """空位背景被识别成单个字母时，不能和上面的角色名拼在一起。
+
+    2026-12-08 日志：OCR 返回「反击」+「A」，拼成「反击A」后被当成未知角色写进备战席。
+    """
+    stub = _ScanStub(operator=_MultiFragmentOperator(["反击", "A"]))
+    target: list = [None]
+
+    try:
+        stub._get_character_in_area([(0.1, 0.1)], target, force=True, equip=False)
+        assert target[0] is not None
+        assert target[0].name == "反击"
+    finally:
+        main_module.Characters.characters.pop("反击", None)
+
+
+def test_multi_letter_english_name_is_kept():
+    """Archer、Saber 等英文角色名长度大于 1，不能被单字符过滤误删。"""
+    stub = _ScanStub(operator=_MultiFragmentOperator(["Archer"]))
+    target: list = [None]
+
+    try:
+        stub._get_character_in_area([(0.1, 0.1)], target, force=True, equip=False)
+        assert target[0] is not None
+        assert target[0].name == "Archer"
+    finally:
+        main_module.Characters.characters.pop("Archer", None)
+
+
 class _RefreshStub:
     refresh_character = main_module.CurrencyWars.refresh_character
 
