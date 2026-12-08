@@ -331,6 +331,7 @@ class CurrencyWars(Executable):
                     self.receive_point_rewards()
                     break
             logger.info(f"第{i + 1}次进入货币战争，剩余{self.runtimes - i - 1}次")
+            self.reset_all_character_states()
             self.on_round_start(i)
             self._game_started_at = time.monotonic()
             self._long_game_alerted = False
@@ -390,25 +391,44 @@ class CurrencyWars(Executable):
         self.operator.press_key("esc")
 
     def reset_character(self):
-        """ 重置所有角色信息 """
+        """ 重置本局记录的角色信息（局内正常收尾时调用） """
         for i, c in enumerate(self.on_field_character):
             if c is not None:
                 c.is_placed = False  # 重置放置状态
-                c.stars = 1  # 重置星级
+                c.stars = 0  # 清空星级：0 表示本局尚未识别，不能留成 1，否则会被当成已达目标星级
                 c.equip_count = 0  # 重置装备计数
             self.on_field_character[i] = None  # 重置角色信息
         for i, c in enumerate(self.off_field_character):
             if c is not None:
                 c.is_placed = False
-                c.stars = 1
+                c.stars = 0
                 c.equip_count = 0
             self.off_field_character[i] = None
         for i, c in enumerate(self.in_hand_character):
             if c is not None:
                 c.is_placed = False
-                c.stars = 1
+                c.stars = 0
                 c.equip_count = 0
             self.in_hand_character[i] = None
+
+    def reset_all_character_states(self):
+        """ 每局开始前统一清空所有角色的跨局状态。
+
+        ``Characters.characters`` 是模块级单例表，跨局不重建，而 ``reset_character()``
+        只在 ``game_loop()`` 正常收尾时执行，异常中断（战败重开、任务停止、异常退出）
+        会漏清，残留状态会污染下一局：
+          - ``stars`` 残留且 >= 攻略目标星级 → 商店把攻略角色全部判为「已达标」而跳过；
+          - ``is_placed`` 残留 → 攻略角色被当成已上场，不再被放上场。
+        因此每局开始前再兜底清一次。不清 ``priority`` / ``position``，那两个由攻略设置。
+        """
+        seen: set[int] = set()
+        for c in Characters.characters.values():
+            if id(c) in seen:  # 别名会让同一角色在表中出现多次
+                continue
+            seen.add(id(c))
+            c.is_placed = False
+            c.stars = 0
+            c.equip_count = 0
 
     def set_difficulty(self, mode: int):
         """设置难度模式：0=最低难度，1=最高难度，2=当前难度（不切换）"""

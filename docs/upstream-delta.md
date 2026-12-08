@@ -1000,8 +1000,9 @@ tasks/currency_wars/strategies/template3.json
   tests/test_currency_wars_ending_parity.py \
   tests/test_currency_wars_pause.py \
   tests/test_cw_shopping_ocr.py \
-  tests/test_currency_wars_reroll_rounds.py -q
-# 期望：110 passed
+  tests/test_currency_wars_reroll_rounds.py \
+  tests/test_currency_wars_character_state_reset.py -q
+# 期望：115 passed
 ```
 
 **全量（约 50 秒）**
@@ -1009,7 +1010,7 @@ tasks/currency_wars/strategies/template3.json
 ```bash
 .venv/Scripts/python.exe -m pytest tests/ -q \
   --deselect tests/test_russian_localization.py::test_trailblaze_power_level_names_follow_interface_language
-# 期望：275 passed, 1 failed, 2 skipped
+# 期望：280 passed, 1 failed, 2 skipped
 # （唯一失败为上游俄语关卡名数据缺口，与本地功能无关）
 ```
 
@@ -1108,15 +1109,26 @@ dotnet build SRAFrontend/SRAFrontend.sln -c Debug
     `test_russian_localization.py` 按俄语检查扩展文案时命中中文回退。
     `finally` 里要同时 `extension_registry._storage.pop(...)`。
 
-16. **`is_placed` 只在 `game_loop()` 正常收尾时清零**
-    `reset_character()` 位于 `game_loop()` 的 `while` 之后，本局因
-    `ThreadStoppedError`／异常中断时不会执行。`get_on_field_area()` 只把**读到的**
-    角色置 `is_placed = True`，不会把「读不到但内存里还是 True」的角色清回 False；
-    真正做这一步的是 `refresh_character()`，而它只在 `run_times % 2 == 0` 才跑。
-    因此上一局中断后新开一局，`place_character()` 会把上一局在场的**攻略角色**
-    当成「已放置」永久跳过，前台空格就被非攻略角色占掉。
-    重启一次程序（或让任务正常结束一局）即可恢复；排查时先看
-    `当前前台角色` 与 `放置前台角色` 两段日志是否对得上。
+16. **角色跨局状态（`is_placed` / `stars`）由 `reset_all_character_states()` 每局兜底清零**
+    上游的 `reset_character()` 位于 `game_loop()` 的 `while` 之后，本局因
+    `ThreadStoppedError`／异常中断时不会执行；而 `Characters.characters` 是模块级
+    单例表、跨局不重建，于是残留状态会污染下一局：
+    - `is_placed` 残留：`get_on_field_area()` 只把**读到的**角色置 `True`，不会把
+      「读不到但内存里还是 True」的角色清回 `False`；真正做这一步的是
+      `refresh_character()`，而它只在 `run_times % 2 == 0` 才跑。于是
+      `place_character()` 会把上一局在场的**攻略角色**当成「已放置」永久跳过，
+      前台空格被非攻略角色占掉。
+    - `stars` 残留：商店 `purchase_target_character()` 用
+      `stars >= strategy_characters[name]` 判定「已达目标星级」。上游把
+      `reset_character()` 的归零值写成 `1`，恰好等于常见目标星级，第二局起所有
+      1 星目标的攻略角色都会被判为已达标而跳过、不再购买（日志表现为整局不买
+      攻略角色，最后用非攻略角色凑数）。
+    本地修复：`_run()` 每局在 `on_round_start()` 之前调用
+    `reset_all_character_states()`，遍历全局表把 `is_placed` / `stars` /
+    `equip_count` 清零（**不动** `priority` / `position`，那两个由攻略设置）；
+    `reset_character()` 的 `c.stars = 1` 同步改为 `0`。
+    **合并上游时不要退回 `stars = 1`，也不要删掉每局兜底调用。**
+    对应测试：`tests/test_currency_wars_character_state_reset.py`。
 
 17. **角色名片段过滤是本地抽出的统一入口 `ocr_fragments()`**
     上游在 `_get_character_in_area()` 里内联维护这段过滤（近期又加了「单字符
