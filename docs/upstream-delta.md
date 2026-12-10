@@ -6,8 +6,8 @@
 >
 > **基准**
 >
-> - 上游：`upstream/main @ 98d1306`（`v2.28.0-beta.7` 之后的 3 个提交）
-> - 本地：合并上游 `98d1306` 之后的 `main`（本文档随合并提交同步更新）
+> - 上游：`upstream/main @ 2726765`（`v2.28.0-beta.7` 之后的 5 个提交）
+> - 本地：合并上游 `2726765` 之后的 `main`（本文档随合并提交同步更新）
 > - 生成方式：`git diff upstream/main` / 方法级 AST 对比
 >
 > **维护**：每次合并上游后，重新跑一遍第 4 节的差异清单，增删功能项。
@@ -1001,8 +1001,9 @@ tasks/currency_wars/strategies/template3.json
   tests/test_currency_wars_pause.py \
   tests/test_cw_shopping_ocr.py \
   tests/test_currency_wars_reroll_rounds.py \
-  tests/test_currency_wars_character_state_reset.py -q
-# 期望：115 passed
+  tests/test_currency_wars_character_state_reset.py \
+  tests/test_browser_login_session.py -q
+# 期望：121 passed
 ```
 
 **全量（约 50 秒）**
@@ -1010,7 +1011,7 @@ tasks/currency_wars/strategies/template3.json
 ```bash
 .venv/Scripts/python.exe -m pytest tests/ -q \
   --deselect tests/test_russian_localization.py::test_trailblaze_power_level_names_follow_interface_language
-# 期望：280 passed, 1 failed, 2 skipped
+# 期望：286 passed, 1 failed, 2 skipped
 # （唯一失败为上游俄语关卡名数据缺口，与本地功能无关）
 ```
 
