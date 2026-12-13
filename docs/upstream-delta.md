@@ -98,6 +98,7 @@ dotnet build SRAFrontend/SRAFrontend.sln -c Debug
 | F24 | 本地测试集（6 个） | 测试 | `tests/test_currency_wars_*` 等 | 直接拷贝 |
 | F25 | 遗留模板 `equipment_recommend.png` | 资源 | `resources/img/currency_wars/` | 可删 |
 | F26 | 攻略目录快捷打开 | 前端 | `TaskPageViewModel.cs`、`CosmicStrife.axaml`、`Resources.*` | 体验 |
+| F27 | 纯冲级阶段升级后仍买人 + 刷新两次 | 后端 | `CurrencyWars.py` | 修复类 |
 
 ---
 
@@ -799,6 +800,7 @@ rm -f tasks/currency_wars/strategies/template2.json tasks/currency_wars/strategi
 | `tests/test_currency_wars_ending_parity.py` | 两种模式参数传递、结算一致性 |
 | `tests/test_currency_wars_pause.py` | 3-7 停止、暂停/停止事件 |
 | `tests/test_cw_shopping_ocr.py` | 商店槽位映射 |
+| `tests/test_cw_shopping_rush_level.py` | 纯冲级阶段买人 + 刷新两次、金币/备战席边界 |
 | `tests/test_alert_and_watchdog.py` | 邮件节流、看门狗阈值 |
 | `tests/cw_reliability_replay.py` | 扩展回放脚本（非 pytest 用例，上游既有，仅作参考） |
 
@@ -875,6 +877,46 @@ private void OpenStrategiesFolder()
 
 ---
 
+### F27 纯冲级阶段升级后仍买人 + 刷新两次
+
+**目的**：等级处于 `3 < level < min_level`（例如当前策略 `min_level=7` 时的 4~6 级）时，
+原实现升级后直接 `continue`，把后面的「扫描商店 + 买人 + 刷新」整段跳过了，
+表现是这一阶段**只升级、从不买角色也不刷新商店**，与攻略「1~6 级扫火花/真珠等低费卡」
+的运营描述对不上。本地改为该阶段也照常搜刮商店。
+
+**上游行为（差异点）**
+
+```python
+if 3 < level < self.min_level:
+    press_key('f'); coins -= 4
+    continue          # ← 跳过买人和刷新
+```
+
+**本地行为**（`CurrencyWars.shopping()`，约 `:2342`）
+
+- 升级后**不再 continue**，而是走一段自包含的购物逻辑：
+  1. 扫描商店 → 买目标角色（复用闭包 `scan_characters_in_store` / `purchase_target_character`）
+  2. 按 D 刷新一次 → 再扫描买人
+  3. 再刷新一次 → 再买人（即「升级 + 买人 → 刷新 → 买人 → 刷新 → 买人」）
+- 安全边界：
+  - 每次刷新前检查 `coins >= 2`，不足则不刷新，避免透支
+  - 备战席满（`scan_characters_in_store()` 返回 `None`）立即结束购物
+  - 本轮多次操作后 `coins = None`，下一轮重新 OCR 金币，不靠本地扣减累加误差
+- 达到 `min_level` 后回到上游原有的「买人 → 刷新一次 → 必要时追加升级」逻辑，不受影响
+
+**关键常量**：无新增；沿用 `min_level` / `mid_level` / `min_coins`（均来自攻略 JSON）。
+刷新固定 2 金币、升级固定 4 金币，沿用现有口径。
+
+**验收**
+
+- 4~6 级：`press_key` 序列为 `f` ×1 + `d` ×2，且商店槽位被点击购买
+- 升级后金币 < 2：不刷新
+- 备战席满：不刷新，直接关闭商店
+
+**对应测试**：`tests/test_cw_shopping_rush_level.py`（本地新增）
+
+---
+
 ## 4. 文件级索引
 
 ### 4.1 本地新增（上游没有）
@@ -924,13 +966,14 @@ tests/test_currency_wars_invest_strategy.py
 tests/test_currency_wars_pause.py
 tests/test_currency_wars_reroll_rounds.py
 tests/test_cw_shopping_ocr.py
+tests/test_cw_shopping_rush_level.py
 ```
 
 ### 4.2 本地修改过（上游也有）
 
 | 文件 | 差异主题 |
 |---|---|
-| `tasks/currency_wars/CurrencyWars.py` | F01/F03/F04/F05/F06/F07/F08/F09/F10/F11/F12 |
+| `tasks/currency_wars/CurrencyWars.py` | F01/F03/F04/F05/F06/F07/F08/F09/F10/F11/F12/F27 |
 | `tasks/currency_wars/RerollStart.py` | F01/F02/F03/F05 |
 | `tasks/CosmicStrifeTask.py` | F01/F13 |
 | `tasks/StartGameTask.py` | F17（游戏路径回退） |
@@ -975,7 +1018,7 @@ tasks/currency_wars/strategies/template3.json
 按依赖从底层到上层做，每一步都能单独验证：
 
 1. **共享数据与模块**：F04（`shared_constants.py`、`invest_cards.py`）、F23（攻略 JSON）、F24（测试）
-2. **主任务基础修复**：F11（金币/人口）→ F12（角色/装备）→ F10（商店）→ F09（战斗等待）→ F08（挑战失败）
+2. **主任务基础修复**：F11（金币/人口）→ F12（角色/装备）→ F10（商店）→ F27（纯冲级阶段买人/刷新）→ F09（战斗等待）→ F08（挑战失败）
 3. **投资链路**：F02（语法）→ F05（环境）→ F01（推荐注入）→ F03（每局刷开局 + 打完整局 + 打满次数）
 4. **停止与告警**：F06（3-7 停止，`currencyWars.stopBeforeFinalStage` 默认 false）→ F07（看门狗）→ F18（邮件）
 5. **分发层**：F13（参数与注入顺序）
@@ -1000,10 +1043,11 @@ tasks/currency_wars/strategies/template3.json
   tests/test_currency_wars_ending_parity.py \
   tests/test_currency_wars_pause.py \
   tests/test_cw_shopping_ocr.py \
+  tests/test_cw_shopping_rush_level.py \
   tests/test_currency_wars_reroll_rounds.py \
   tests/test_currency_wars_character_state_reset.py \
   tests/test_browser_login_session.py -q
-# 期望：121 passed
+# 期望：124 passed
 ```
 
 **全量（约 50 秒）**
