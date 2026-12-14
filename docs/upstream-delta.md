@@ -99,6 +99,7 @@ dotnet build SRAFrontend/SRAFrontend.sln -c Debug
 | F25 | 遗留模板 `equipment_recommend.png` | 资源 | `resources/img/currency_wars/` | 可删 |
 | F26 | 攻略目录快捷打开 | 前端 | `TaskPageViewModel.cs`、`CosmicStrife.axaml`、`Resources.*` | 体验 |
 | F27 | 纯冲级阶段升级后仍买人 + 刷新两次 | 后端 | `CurrencyWars.py` | 修复类 |
+| F28 | 攻略 `on_off_field` 前后台通用角色 | 后端 + 数据 | `CurrencyWars.py`、`strategies/*.json` | 核心（上游无此方法） |
 
 ---
 
@@ -499,6 +500,13 @@ STAGE_STATE_TIMEOUT = 40     # 本地从 15 秒放宽到 40 秒
 - `_looks_like_character_name(name)`：未打开面板时可能读到道具数量「1」，
   过滤掉「无汉字且不是已收录角色」的文本，避免产生幽灵角色
 - `ocr_fragments` / `ocr_name`：逐行拼接，过滤数字噪声
+- **扫描只刷新属性，不重建成员**（`_get_character_in_area(..., rebuild=False)`）：
+  出场角色的成员集合只由 `swap_character_between_areas()`（上下角色）改变，缓存是权威的；
+  某个槽位读不到时保留原值，只有 `rebuild=True` 才允许写成空位。
+  整区一个都没读到时，即便 `rebuild=True` 也按扫描失败恢复快照（见坑 #19）。
+- **重建时机**（`_should_rebuild_character_cache()`）：进局首次读到备战关卡、
+  以及每个位面的第一关（`x-1`，即刚打完上个位面 boss）。其余时候
+  `refresh_character()` 每 2 轮只刷新星级/装备。
 - `_sync_off_field_area()`：矩形检测 + 中心距离 < 100 去重（沿用上游 v2.25.2）
 - 装备穿戴点：`(0.77, 0.75)`「装备推荐」→ `locate_any([EQUIP, SYNTHESIS])` → 点一次
 - 关闭面板：`(0.3, 0.5)`（上游 e4b4eae 后的坐标）
@@ -507,7 +515,7 @@ STAGE_STATE_TIMEOUT = 40     # 本地从 15 秒放宽到 40 秒
 **注意**：`resources/img/currency_wars/equipment_recommend.png` 是主任务旧实现的遗留文件，
 主任务已改为固定坐标，不再引用；`cw_plus` 用的是扩展自己的 `cw_plus/resources/` 下的同名文件。
 
-**对应测试**：`test_currency_wars_equipment_and_guard.py`
+**对应测试**：`test_currency_wars_equipment_and_guard.py`、`test_currency_wars_character_cache.py`
 
 ---
 
@@ -917,6 +925,35 @@ if 3 < level < self.min_level:
 
 ---
 
+### F28 攻略 `on_off_field` 前后台通用角色
+
+**目的**：攻略里的角色分三类——只会去前台（`on_field`）、只会去后台（`off_field`）、
+两边都能用（`on_off_field`）。第三类在补位时不挑区域，优先进前台；满员时只替换
+非攻略角色，避免把攻略点名的核心挤下场。
+
+**数据**：18 份内置攻略在 `on_field` / `off_field` 之外增加 `on_off_field`
+（`{"角色名": 目标星级}`），与现有两份同构。
+
+**后端实现**
+
+| 位置 | 行为 |
+|---|---|
+| `load_strategy()` | 读 `on_off_field`，登记到 `strategy_flexible_names`，并按 `on_field` 之后的顺序分配 priority |
+| `place_character()` | 分三轮：前台专用角色 → 后台专用角色 → 通用角色，通用角色放最后，避免被单一区域锁死 |
+| `place_flexible_field_character()` | 未满员时按「前台空位 → 后台空位」补位（优先前台）；满员时只在前台/后台找**非攻略**角色替换，后台优先、优先级低者优先 |
+| `_park_flexible_character()` | 通用角色被策略角色从前台换下后，优先安置到后台空位；后台没有空位或名额已满时，与后台最低 priority 的非攻略角色对换，两者都保持上场 |
+
+**注意**
+
+- 该方法是本地新增（上游没有 `place_flexible_field_character`），合并上游时按 §1.2
+  的原则以覆写/追加钩子方式挂回，不要用它替换上游的 `place_character()` 主体。
+- 前端 `Strategy.cs` 目前不解析 `on_off_field`（只用于展示 `Name` / `Title`，不回写文件），
+  因此不补字段不会丢数据；若将来前端要展示该字段，按 §7 第 11 条同时改四个资源文件。
+
+**对应测试**：`tests/test_currency_wars_character_cache.py`、`tests/test_currency_wars_invest_strategy.py`
+
+---
+
 ## 4. 文件级索引
 
 ### 4.1 本地新增（上游没有）
@@ -939,7 +976,7 @@ tasks/currency_wars/data/currency_war_investments.{json,md}
 tasks/currency_wars/data/currency_war_official.md
 tasks/currency_wars/data/currency_war_official_config.json
 tasks/currency_wars/data/currency_war_season_s2.{json,md}
-tasks/currency_wars/strategies/*.json（17 份，见 F23）
+tasks/currency_wars/strategies/*.json（18 份，见 F23）
 resources/img/currency_wars/equipment_recommend.png（遗留，可删）
 ```
 
@@ -959,6 +996,8 @@ scripts/start_sra.ps1
 
 ```
 tests/test_alert_and_watchdog.py
+tests/test_currency_wars_character_cache.py
+tests/test_currency_wars_character_state_reset.py
 tests/test_currency_wars_defeat_recovery.py
 tests/test_currency_wars_ending_parity.py
 tests/test_currency_wars_equipment_and_guard.py
@@ -973,7 +1012,7 @@ tests/test_cw_shopping_rush_level.py
 
 | 文件 | 差异主题 |
 |---|---|
-| `tasks/currency_wars/CurrencyWars.py` | F01/F03/F04/F05/F06/F07/F08/F09/F10/F11/F12/F27 |
+| `tasks/currency_wars/CurrencyWars.py` | F01/F03/F04/F05/F06/F07/F08/F09/F10/F11/F12/F27/F28 |
 | `tasks/currency_wars/RerollStart.py` | F01/F02/F03/F05 |
 | `tasks/CosmicStrifeTask.py` | F01/F13 |
 | `tasks/StartGameTask.py` | F17（游戏路径回退） |
@@ -1046,8 +1085,9 @@ tasks/currency_wars/strategies/template3.json
   tests/test_cw_shopping_rush_level.py \
   tests/test_currency_wars_reroll_rounds.py \
   tests/test_currency_wars_character_state_reset.py \
+  tests/test_currency_wars_character_cache.py \
   tests/test_browser_login_session.py -q
-# 期望：124 passed
+# 期望：133 passed
 ```
 
 **全量（约 50 秒）**
@@ -1055,7 +1095,7 @@ tasks/currency_wars/strategies/template3.json
 ```bash
 .venv/Scripts/python.exe -m pytest tests/ -q \
   --deselect tests/test_russian_localization.py::test_trailblaze_power_level_names_follow_interface_language
-# 期望：286 passed, 1 failed, 2 skipped
+# 期望：304 passed, 1 failed, 2 skipped
 # （唯一失败为上游俄语关卡名数据缺口，与本地功能无关）
 ```
 
@@ -1195,3 +1235,36 @@ dotnet build SRAFrontend/SRAFrontend.sln -c Debug
       前台必然长期保留非攻略角色，且非攻略角色之间还会按费用互相顶替
       （日志里的「流萤替换灵砂」「银狼LV.999 替换托帕&账账」都是这个规则）。
     排查时先确认攻略 `on_field` 角色是否真的到手，再看 `is_placed` 残留（第 16 条）。
+
+19. **出场角色缓存是权威的，扫描「读不到」不等于「空位」**
+    20261214 一局日志：19:40:47 买完银狼触发特殊事件，弹窗遮挡界面，
+    19:41:09–19:41:55 连续 15 次 OCR 全部为空。此时主循环每 2 轮调用
+    `refresh_character()`（内部 `force=True`）全量重扫，而
+    `_get_character_in_area()` 的 `else` 分支把「未识别到」直接写成 `None`，
+    前台 4 格、后台 6 格被连续覆盖成空阵容。随后 `place_character()` 把这些空位
+    当成真空位，把备战席角色拖过去，实际把站在前台的银狼对换下了场；`is_placed`
+    又是单向置 `True`，银狼再也回不到前台。
+
+    上游同位置（`upstream/main:tasks/currency_wars/CurrencyWars.py` 约 `:783`）
+    也是无条件写 `None`，所以**不是合并丢失，而是上游原有设计缺口**：
+    一个 `None` 同时表示「空位」「扫描失败」「未初始化」。
+
+    本地修复：
+
+    - `_get_character_in_area(..., rebuild=False)`：`force` 重扫时某槽位读不到就
+      保留原值（打 `debug` 日志），只更新读到的星级/装备；
+    - `get_on_field_area()` / `get_off_field_area()`：`rebuild=True` 且整区一个都没
+      读到时（原缓存非空），按扫描失败恢复快照；
+    - `_should_rebuild_character_cache()`：只在**进局首次**和**每个位面第一关**
+      （`x-1`，即刚打完上个位面 boss）传 `rebuild=True`；其余时候每 2 轮的
+      `refresh_character()` 只刷属性。上下角色由 `swap_character_between_areas()`
+      第 2831 行同步缓存，不需要额外重扫。
+
+    理由：出场角色的成员集合只由程序自己的拖拽改变，缓存本来就是权威的；
+    「成员靠扫描维护」这个假设一开始就不成立，扫描只该负责星级、装备这类属性。
+
+    合并上游时**不要退回无条件 `target_character_list[index] = None`**，
+    否则遮挡场景会再次把出场阵容清空。对应测试：
+    `tests/test_currency_wars_character_cache.py`。
+    与第 16 条的关系：16 是「该清的不清」（`is_placed` 残留），本条是
+    「不该清的清了」（扫描误清），两条都要保留。

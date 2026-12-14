@@ -16,13 +16,14 @@
   "recommend_encounter_partners": "?泡泡狼 ?绷带猫",
   "special_events": {},
   "on_field": {
-    "白厄": 1,
-    "万敌": 1,
-    "遐蝶": 1,
-    "昔涟": 1
+    "昔涟": 3
   },
-  "off_field": {
-    "风堇": 1,
+  "off_field": {},
+  "on_off_field": {
+    "白厄": 2,
+    "万敌": 2,
+    "遐蝶": 2,
+    "风堇": 2,
     "长夜月": 2
   }
 }

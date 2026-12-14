@@ -16,12 +16,14 @@
   "recommend_encounter_partners": "?泡泡狼 ?绷带猫",
   "special_events": {},
   "on_field": {
-    "希露瓦": 1,
-    "火花": 2,
-    "知更鸟": 1
+    "希露瓦": 3,
+    "知更鸟": 2
   },
   "off_field": {
-    "乱破": 1,
+    "乱破": 2
+  },
+  "on_off_field": {
+    "火花": 2,
     "灵砂": 2
   }
 }

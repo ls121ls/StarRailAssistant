@@ -345,16 +345,16 @@ class _RefreshStub:
 
     def __init__(self):
         self.operator = SimpleNamespace(sleep=lambda *args, **kwargs: None)
-        self.calls: list[tuple[str, bool, bool]] = []
+        self.calls: list[tuple[str, bool, bool, bool]] = []
         self.on_field_character: list = []
         self.off_field_character: list = []
         self.in_hand_character: list = []
 
-    def get_on_field_area(self, force=False, equip=True):
-        self.calls.append(("前台", force, equip))
+    def get_on_field_area(self, force=False, equip=True, rebuild=False):
+        self.calls.append(("前台", force, equip, rebuild))
 
-    def get_off_field_area(self, force=False, equip=True):
-        self.calls.append(("后台", force, equip))
+    def get_off_field_area(self, force=False, equip=True, rebuild=False):
+        self.calls.append(("后台", force, equip, rebuild))
 
     def _sync_off_field_area(self):
         return None
@@ -364,11 +364,18 @@ def test_refresh_character_scans_both_areas_with_equip():
     """刷新角色时必须把 equip 传到前后台扫描里（上游的装备发生在扫描过程中）。"""
     stub = _RefreshStub()
     stub.refresh_character()
-    assert stub.calls == [("前台", True, True), ("后台", True, True)]
+    assert stub.calls == [("前台", True, True, False), ("后台", True, True, False)]
 
     stub = _RefreshStub()
     stub.refresh_character(equip=False)
-    assert stub.calls == [("前台", True, False), ("后台", True, False)]
+    assert stub.calls == [("前台", True, False, False), ("后台", True, False, False)]
+
+
+def test_refresh_character_propagates_rebuild_flag():
+    """rebuild 决定「读不到」是否写成空位，必须透传到前后台扫描。"""
+    stub = _RefreshStub()
+    stub.refresh_character(rebuild=True)
+    assert stub.calls == [("前台", True, True, True), ("后台", True, True, True)]
 
 
 # --------------------------------------------------------------------------
