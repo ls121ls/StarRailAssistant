@@ -2546,33 +2546,40 @@ class CurrencyWars(Executable):
         # 前后台通用的角色：既能补前台也能补后台，优先换掉非攻略角色
         strategy_flex_field: dict[str, int] = strategy_data.get("on_off_field", {})
         # 攻略里的角色名可能带 OCR 无法输入的字符（如“知更鸟•晴歌”），统一按角色表的标准名称记录
+        # 三个分组共用一条全局递减序列（on_field → off_field → on_off_field），组间不再撞车。
+        # 旧实现每组都从 99 重新编号，导致流萤(97)与通用角色星期日(97)同优先级，
+        # 被卡芙卡(98)换下后再也换不回前台（见 docs/upstream-delta.md F28）。
+        priority = 99
         on_field_names: set[str] = set()
-        for i, cn in enumerate(strategy_on_field.keys()):
+        for cn in strategy_on_field.keys():
             c = Characters.get_character(cn)
             if c is None:
                 logger.warning(f"攻略角色不存在，跳过：{cn}")
                 continue
-            c.priority = 99 - i  # 确保攻略中的前台角色优先级都大于其他角色，同时有所差别
+            c.priority = priority  # 攻略角色优先级高于非攻略角色（非攻略角色 priority = 费用）
+            priority -= 1
             c.position = Positioning.OnField
             on_field_names.add(c.name)
             self.strategy_characters[c.name] = strategy_on_field[cn]
-        for i, cn in enumerate(strategy_off_field):
+        for cn in strategy_off_field:
             c = Characters.get_character(cn)
             if c is None:
                 logger.warning(f"攻略角色不存在，跳过：{cn}")
                 continue
-            c.priority = 99 - i  # 确保攻略中的后台角色优先级都大于其他角色
+            c.priority = priority
+            priority -= 1
             if c.name in on_field_names:
                 c.position = Positioning.OnOffField
             else:
                 c.position = Positioning.OffField
                 self.strategy_characters[c.name] = strategy_off_field[cn]
-        for i, cn in enumerate(strategy_flex_field):
+        for cn in strategy_flex_field:
             c = Characters.get_character(cn)
             if c is None:
                 logger.warning(f"攻略角色不存在，跳过：{cn}")
                 continue
-            c.priority = 99 - i  # 与前台/后台攻略角色同级，靠列表顺序区分
+            c.priority = priority  # 通用角色排在最后：同区里 on_field/off_field 角色一定比它高
+            priority -= 1
             c.position = Positioning.OnOffField
             self.strategy_flexible_names.add(c.name)
             # 同时在 on_field/off_field 里出现时保留那边写好的目标星级

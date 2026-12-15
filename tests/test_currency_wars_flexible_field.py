@@ -78,13 +78,57 @@ def test_load_strategy_registers_flexible_characters(tmp_path):
 
         feiying = Characters.get_character("绯英")
         trailblazer = Characters.get_character("开拓者")
+        silver_wolf = Characters.get_character("银狼LV.999")
+        pearl = Characters.get_character("真珠")
         assert feiying.position == Positioning.OnOffField
-        assert feiying.priority == 99
+        # 三组共用一条全局递减序列：on_field(99) → off_field(98) → on_off_field(96)
+        # 旧实现每组都从 99 编号，组间撞车（流萤 97 被星期日 97 挡住回不了前台）
+        assert silver_wolf.priority == 99
+        assert pearl.priority == 98
+        assert feiying.priority == 96
+        # 同时在 off_field 与 on_off_field 出现，按后写入的全局位置计
+        assert trailblazer.priority == 95
         assert task.strategy_flexible_names == {"绯英", "开拓者"}
         assert task.strategy_characters["绯英"] == 1
         # 同时在 off_field 和 on_off_field 里时，保留 off_field 写好的星级
         assert task.strategy_characters["开拓者"] == 1
-        assert Characters.get_character("真珠").position == Positioning.OffField
+        assert pearl.position == Positioning.OffField
+    finally:
+        for character, (priority, position) in zip(touched, before):
+            character.priority = priority
+            character.position = position
+        task.unload_strategy()
+
+
+def test_strategy_priorities_never_collide_across_groups(tmp_path):
+    """回归：on_field 末尾角色不能被 on_off_field 的通用角色同优先级卡死。
+
+    20261214 日志：流萤(on_field 第 3 位, 97) 被卡芙卡(98) 换下后无法再换回前台，
+    因为通用角色星期日也是 97；改为全局编号后 on_field 一定严格高于通用角色。
+    """
+    path = tmp_path / "bonds.json"
+    path.write_text(json.dumps({
+        "on_field": {"银狼LV.999": 1, "卡芙卡": 1, "流萤": 1},
+        "off_field": {"真珠": 1, "不死途": 1},
+        "on_off_field": {"千冶·刃": 1, "火花": 1, "星期日": 1, "绯英": 1, "开拓者": 1},
+    }, ensure_ascii=False), encoding="utf-8")
+    task = _bare_task()
+    names = ["银狼LV.999", "卡芙卡", "流萤", "真珠", "不死途",
+             "千冶·刃", "火花", "星期日", "绯英", "开拓者"]
+    touched = [Characters.get_character(n) for n in names]
+    before = [(c.priority, c.position) for c in touched]
+
+    try:
+        task.load_strategy(str(path))
+        on_field = [Characters.get_character(n) for n in ("银狼LV.999", "卡芙卡", "流萤")]
+        off_field = [Characters.get_character(n) for n in ("真珠", "不死途")]
+        flex = [Characters.get_character(n) for n in ("千冶·刃", "火花", "星期日", "绯英", "开拓者")]
+
+        assert all(a.priority > b.priority for a in on_field for b in off_field + flex)
+        assert all(a.priority > b.priority for a in off_field for b in flex)
+        assert len({c.priority for c in on_field + off_field + flex}) == 10
+        # 流萤一定高于所有通用角色，卡芙卡换下她后还能被换回来
+        assert Characters.get_character("流萤").priority > Characters.get_character("星期日").priority
     finally:
         for character, (priority, position) in zip(touched, before):
             character.priority = priority
@@ -187,3 +231,18 @@ def test_every_strategy_declares_valid_flexible_characters():
             assert Characters.get_character(name) is not None, (path.name, name)
         names = (set(data.get("on_field", {})) | set(data.get("off_field", {}))) & set(flex)
         assert not names, (path.name, names)
+
+
+def test_every_strategy_has_twelve_unique_characters():
+    """18 份攻略的候选池统一为 12 名角色，且都能在角色表里找到。"""
+    files = sorted(STRATEGIES.glob("*.json"))
+    assert len(files) == 18
+    for path in files:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        names = []
+        for group in ("on_field", "off_field", "on_off_field"):
+            names += list((data.get(group) or {}).keys())
+        assert len(names) == 12, (path.name, len(names))
+        assert len(set(names)) == 12, path.name
+        for name in names:
+            assert Characters.get_character(name) is not None, (path.name, name)

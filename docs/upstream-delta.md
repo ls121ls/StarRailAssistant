@@ -933,25 +933,32 @@ if 3 < level < self.min_level:
 非攻略角色，避免把攻略点名的核心挤下场。
 
 **数据**：18 份内置攻略在 `on_field` / `off_field` 之外增加 `on_off_field`
-（`{"角色名": 目标星级}`），与现有两份同构。
+（`{"角色名": 目标星级}`），与现有两份同构。每份攻略的候选池统一为 **12 名角色**
+（三类合计，互不重名）：不足 12 名的按首位角色（`on_field` 第一项）所属羁绊从
+「羁绊重合数 → 策略全体羁绊重合数 → 费用低」补足同羁绊角色，落位按角色默认
+`positioning` 分到对应字段，目标星级 2 星；超过 12 名的（`成就12团队规模` 原 13 名）
+删掉最偏离首位羁绊的末位备选（加拉赫）。
 
 **后端实现**
 
 | 位置 | 行为 |
 |---|---|
-| `load_strategy()` | 读 `on_off_field`，登记到 `strategy_flexible_names`，并按 `on_field` 之后的顺序分配 priority |
+| `load_strategy()` | 读 `on_off_field`，登记到 `strategy_flexible_names`；三组共用一条全局递减 priority（`on_field` 99 起 → `off_field` → `on_off_field` 最后），组间不再撞车，同区里 `on_field`/`off_field` 核心一定高于通用角色 |
 | `place_character()` | 分三轮：前台专用角色 → 后台专用角色 → 通用角色，通用角色放最后，避免被单一区域锁死 |
 | `place_flexible_field_character()` | 未满员时按「前台空位 → 后台空位」补位（优先前台）；满员时只在前台/后台找**非攻略**角色替换，后台优先、优先级低者优先 |
 | `_park_flexible_character()` | 通用角色被策略角色从前台换下后，优先安置到后台空位；后台没有空位或名额已满时，与后台最低 priority 的非攻略角色对换，两者都保持上场 |
 
 **注意**
 
+- priority 必须走全局序列：旧实现每组各自 `99 - i`，`on_field` 末尾角色（流萤 97）
+  与 `on_off_field` 通用角色（星期日 97）同优先级，`_place_to_target()` 用的是严格
+  `<` 比较，流萤被卡芙卡（98）换下后就再也换不回前台。合并上游时不要退回分组编号。
 - 该方法是本地新增（上游没有 `place_flexible_field_character`），合并上游时按 §1.2
   的原则以覆写/追加钩子方式挂回，不要用它替换上游的 `place_character()` 主体。
 - 前端 `Strategy.cs` 目前不解析 `on_off_field`（只用于展示 `Name` / `Title`，不回写文件），
   因此不补字段不会丢数据；若将来前端要展示该字段，按 §7 第 11 条同时改四个资源文件。
 
-**对应测试**：`tests/test_currency_wars_character_cache.py`、`tests/test_currency_wars_invest_strategy.py`
+**对应测试**：`tests/test_currency_wars_character_cache.py`、`tests/test_currency_wars_flexible_field.py`、`tests/test_currency_wars_invest_strategy.py`
 
 ---
 
@@ -1002,6 +1009,7 @@ tests/test_currency_wars_character_state_reset.py
 tests/test_currency_wars_defeat_recovery.py
 tests/test_currency_wars_ending_parity.py
 tests/test_currency_wars_equipment_and_guard.py
+tests/test_currency_wars_flexible_field.py
 tests/test_currency_wars_invest_strategy.py
 tests/test_currency_wars_pause.py
 tests/test_currency_wars_reroll_rounds.py
@@ -1087,8 +1095,9 @@ tasks/currency_wars/strategies/template3.json
   tests/test_currency_wars_reroll_rounds.py \
   tests/test_currency_wars_character_state_reset.py \
   tests/test_currency_wars_character_cache.py \
+  tests/test_currency_wars_flexible_field.py \
   tests/test_browser_login_session.py -q
-# 期望：133 passed
+# 期望：141 passed
 ```
 
 **全量（约 50 秒）**
@@ -1096,7 +1105,7 @@ tasks/currency_wars/strategies/template3.json
 ```bash
 .venv/Scripts/python.exe -m pytest tests/ -q \
   --deselect tests/test_russian_localization.py::test_trailblaze_power_level_names_follow_interface_language
-# 期望：304 passed, 1 failed, 2 skipped
+# 期望：306 passed, 1 failed, 2 skipped
 # （唯一失败为上游俄语关卡名数据缺口，与本地功能无关）
 ```
 
