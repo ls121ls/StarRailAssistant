@@ -1,8 +1,8 @@
 """货币战争：纯冲级阶段（3 < 等级 < min_level）购物行为的回归测试。
 
 本地差异（见 docs/upstream-delta.md F27）：上游在该阶段升级后直接 continue，
-跳过买人和刷新；本地改为升级后仍买人并刷新两次。这里用最小 stub 调用真实
-shopping()，锁定「升级 + 买人 + 两次刷新」序列，以及金币不足/备战席满的退出。
+跳过买人和刷新；本地改为升级后仍买人并刷新一次。这里用最小 stub 调用真实
+shopping()，锁定「升级 + 买人 + 一次刷新」序列，以及金币不足/备战席满的退出。
 """
 
 from __future__ import annotations
@@ -71,8 +71,8 @@ def _fresh_target():
     return char
 
 
-def test_rush_level_upgrades_buys_and_refreshes_twice():
-    """低等级阶段不再跳过：升级 1 次、买人、刷新 2 次。"""
+def test_rush_level_upgrades_buys_and_refreshes_once():
+    """低等级阶段不再跳过：升级 1 次、买人、刷新 1 次（剩余金币再刷一次会白花）。"""
     _fresh_target()
     stub = _ShoppingStub(
         ocr_result=[(NAME_BOX, "那刻夏", 0.9)],
@@ -83,7 +83,7 @@ def test_rush_level_upgrades_buys_and_refreshes_twice():
     stub.shopping()
 
     assert stub.operator.pressed.count("f") == 1
-    assert stub.operator.pressed.count("d") == 2
+    assert stub.operator.pressed.count("d") == 1
     assert (0.25, 0.18) in stub.operator.clicked  # 买了槽位 0 的目标角色
     assert stub.operator.clicked[-1] == (0.5, 0.55)  # 关闭商店
 

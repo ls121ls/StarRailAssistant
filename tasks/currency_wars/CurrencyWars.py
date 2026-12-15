@@ -2393,10 +2393,12 @@ class CurrencyWars(Executable):
                     logger.info(f"当前金币 {coins} 小于最低保留数量 {self.min_coins}，退出购物循环")
                     break
                 
-            # 等级大于3且小于最低等级：升级 + 买人 + 刷新两次
+            # 等级大于3且小于最低等级：升级 + 买人 + 刷新一次 + 买人
             # 本地差异（见 docs/upstream-delta.md F27）：上游升级后直接 continue，
             # 跳过买人和刷新，导致 4~6 级只升级、刷不到攻略要求的低费卡。
-            # 这里改成纯冲级阶段也搜刮商店：升级后买人 → 刷新 → 买人 → 刷新 → 买人。
+            # 这里改成纯冲级阶段也搜刮商店：升级后买人 → 刷新一次 → 买人。
+            # 刷新次数由两次收敛为一次：升级后商店常已被扫空（20261215 日志 19:49
+            # 升级后连刷两次全是空店），多刷一次白花 2 金币。
             if 3 < level < self.min_level:
                 logger.info(f"等级{level}大于3且小于最低等级{self.min_level}，执行升级操作")
                 self.operator.press_key('f')
@@ -2404,25 +2406,22 @@ class CurrencyWars(Executable):
                 coins -= 4  # 买经验固定消耗 4 金币，下一轮无需重新识别
 
                 store_full = False
-                for _ in range(2):
-                    cs = scan_characters_in_store()
-                    if cs is None:  # 备战席已满，游戏会拒绝购买
-                        store_full = True
-                        break
+                cs = scan_characters_in_store()
+                if cs is None:  # 备战席已满，游戏会拒绝购买
+                    store_full = True
+                else:
                     if cs:
                         coins -= purchase_target_character(cs, coins)
-                    if coins < 2:  # 刷新一次需 2 金币，不足则停止，避免透支
-                        break
-                    self.operator.press_key('d')
-                    self.operator.sleep(0.5)
-                    coins -= 2
-                if not store_full:
-                    # 买走最后一次刷新出现的角色
-                    cs = scan_characters_in_store()
-                    if cs is None:
-                        store_full = True
-                    elif cs:
-                        coins -= purchase_target_character(cs, coins)
+                    if coins >= 2:  # 刷新一次需 2 金币，不足则不刷新，避免透支
+                        self.operator.press_key('d')
+                        self.operator.sleep(0.5)
+                        coins -= 2
+                        # 买走刷新后出现的角色
+                        cs = scan_characters_in_store()
+                        if cs is None:
+                            store_full = True
+                        elif cs:
+                            coins -= purchase_target_character(cs, coins)
                 if store_full:
                     logger.warning("备战席已满，结束本次购物")
                     break

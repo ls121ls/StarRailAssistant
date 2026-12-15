@@ -98,7 +98,7 @@ dotnet build SRAFrontend/SRAFrontend.sln -c Debug
 | F24 | 本地测试集（6 个） | 测试 | `tests/test_currency_wars_*` 等 | 直接拷贝 |
 | F25 | 遗留模板 `equipment_recommend.png` | 资源 | `resources/img/currency_wars/` | 可删 |
 | F26 | 攻略目录快捷打开 | 前端 | `TaskPageViewModel.cs`、`CosmicStrife.axaml`、`Resources.*` | 体验 |
-| F27 | 纯冲级阶段升级后仍买人 + 刷新两次 | 后端 | `CurrencyWars.py` | 修复类 |
+| F27 | 纯冲级阶段升级后仍买人 + 刷新一次 | 后端 | `CurrencyWars.py` | 修复类 |
 | F28 | 攻略 `on_off_field` 前后台通用角色 | 后端 + 数据 | `CurrencyWars.py`、`strategies/*.json` | 核心（上游无此方法） |
 
 ---
@@ -808,7 +808,7 @@ rm -f tasks/currency_wars/strategies/template2.json tasks/currency_wars/strategi
 | `tests/test_currency_wars_ending_parity.py` | 两种模式参数传递、结算一致性 |
 | `tests/test_currency_wars_pause.py` | 3-7 停止、暂停/停止事件 |
 | `tests/test_cw_shopping_ocr.py` | 商店槽位映射 |
-| `tests/test_cw_shopping_rush_level.py` | 纯冲级阶段买人 + 刷新两次、金币/备战席边界 |
+| `tests/test_cw_shopping_rush_level.py` | 纯冲级阶段买人 + 刷新一次、金币/备战席边界 |
 | `tests/test_alert_and_watchdog.py` | 邮件节流、看门狗阈值 |
 | `tests/cw_reliability_replay.py` | 扩展回放脚本（非 pytest 用例，上游既有，仅作参考） |
 
@@ -885,7 +885,7 @@ private void OpenStrategiesFolder()
 
 ---
 
-### F27 纯冲级阶段升级后仍买人 + 刷新两次
+### F27 纯冲级阶段升级后仍买人 + 刷新一次
 
 **目的**：等级处于 `3 < level < min_level`（例如当前策略 `min_level=7` 时的 4~6 级）时，
 原实现升级后直接 `continue`，把后面的「扫描商店 + 买人 + 刷新」整段跳过了，
@@ -904,8 +904,9 @@ if 3 < level < self.min_level:
 
 - 升级后**不再 continue**，而是走一段自包含的购物逻辑：
   1. 扫描商店 → 买目标角色（复用闭包 `scan_characters_in_store` / `purchase_target_character`）
-  2. 按 D 刷新一次 → 再扫描买人
-  3. 再刷新一次 → 再买人（即「升级 + 买人 → 刷新 → 买人 → 刷新 → 买人」）
+  2. 按 D 刷新一次 → 再扫描买人（即「升级 + 买人 → 刷新 → 买人」）
+  - 刷新次数只有一次：20261215 日志 19:49 升级后连刷两次商店都是空的，
+    第二次刷新白花 2 金币，故收敛为一次
 - 安全边界：
   - 每次刷新前检查 `coins >= 2`，不足则不刷新，避免透支
   - 备战席满（`scan_characters_in_store()` 返回 `None`）立即结束购物
@@ -917,7 +918,7 @@ if 3 < level < self.min_level:
 
 **验收**
 
-- 4~6 级：`press_key` 序列为 `f` ×1 + `d` ×2，且商店槽位被点击购买
+- 4~6 级：`press_key` 序列为 `f` ×1 + `d` ×1，且商店槽位被点击购买
 - 升级后金币 < 2：不刷新
 - 备战席满：不刷新，直接关闭商店
 
