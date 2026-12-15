@@ -1,0 +1,111 @@
+# 货币战争 2026-12 修复说明：角色状态、出场缓存与攻略优先级
+
+> **范围**：`tasks/currency_wars/`（`CurrencyWars.py`、`strategies/*.json`）与对应测试、文档。
+> **对应提交**：`a61bded`（已推送）、`d834a55`（已推送）、`02300fd`、`ba882c3`。
+> **日志来源**：`SRA20261214.log`、`SRA20261215.log`。
+> **关联文档**：`docs/upstream-delta.md`（F12 / F27 / F28 / 坑 #19）、`ChangeLog2.0.md`。
+
+---
+
+## 1. 问题现象与定位
+
+### 1.1 连续多局时上一局状态残留（`a61bded`）
+
+- **现象**：连续跑第二局时，上一局的 `is_placed`、`stars`、`equip_count` 留在 `Characters.characters` 模块级单例上，导致角色被当成"已上场/已二星"，第二局既不买攻略角色也不上场，反而换成了攻略之外的角色。
+- **原因**：角色表是进程级单例，跨局从不清空。
+- **修复**：新增 `reset_all_character_states()`，在 `_run()` 每局 `on_round_start(i)` 之前按 `id()` 去重遍历角色表，清 `is_placed` / `stars` / `equip_count`（保留 `priority` / `position`）；`reset_character()` 中 `stars` 初值由 `1` 改为 `0`。
+
+### 1.2 弹窗遮挡时把"识别不到"当成"阵容为空"，角色被换下后再也回不来（`d834a55`）
+
+- **现象**（`SRA20261214.log`）：19:40:47 买完银狼触发特殊事件，弹窗遮挡界面，19:41:09–19:41:55 连续 15 次 OCR 全部为空；随后 `place_character()` 把备战席角色拖进"空位"，实际对换掉了前台的银狼；`is_placed` 又是单向置 `True`，银狼此后再也上不了场。
+- **原因**：`_get_character_in_area()` 的 `else` 分支把"未识别到"直接写成 `None`，一个 `None` 同时表示"空位 / 扫描失败 / 未初始化"；主循环每 2 轮 `refresh_character()`（内部 `force=True`）无条件用扫描结果覆盖成员缓存。
+- **修复**（见 §2.2）。
+
+### 1.3 流萤卡在备战席换不回前台（`ba882c3`）
+
+- **现象**（`SRA20261214.log`）：`on_field` 第 3 位的流萤（priority 97）被卡芙卡（98）换下后再也换不回前台。
+- **原因**：`load_strategy()` 对 `on_field` / `off_field` / `on_off_field` 三个分组各自从 99 编号（`99 - i`），组间撞车；通用角色星期日同为 97，而 `_place_to_target()` 用严格 `<` 比较，流萤挤不掉同分的星期日，`_park_flexible_character()` 又不动攻略角色。
+- **修复**（见 §2.5）。
+
+### 1.4 纯冲级阶段刷新商店两次白花金币（`02300fd`）
+
+- **现象**（`SRA20261215.log`）：19:49:21 升至 6 级后连续两次刷新都只扫到"未知角色：使敌人陷入【超级脆弱】…"的说明文本，白花 4 金币。
+- **原因**：`shopping()` 纯冲级分支保留了 `for _ in range(2)`，而升级后商店大概率已被前一轮扫空。
+- **修复**：改为"扫描购买 → 金币 >= 2 时刷新一次 → 扫描购买"（见 §2.4）。
+
+---
+
+## 2. 改动明细
+
+### 2.1 每局重置角色状态（`a61bded`）
+
+- `CurrencyWars.py`：新增 `reset_all_character_states()`；`_run()` 每局 `on_round_start(i)` 之前调用。
+- 测试：`tests/test_currency_wars_character_state_reset.py`（5 条）。
+
+### 2.2 出场角色缓存权威化（`d834a55`）
+
+出场角色的成员集合只由 `swap_character_between_areas()` 改变，扫描只负责刷新属性：
+
+- `_get_character_in_area()` 新增 `rebuild=False` 参数：未识别到时不写 `None`，保留原值并打 `debug` 日志；仅 `rebuild=True` 或原值为 `None` 时才写 `None`。
+- 新增 `_should_rebuild_character_cache(current_round)`：进局第一次读到备战关卡、以及每个位面第一关（`x-1`，即打完上个位面 boss 后）返回 `True`。
+- `get_on_field_area()` / `get_off_field_area()` / `refresh_character()` 透传 `rebuild`；`rebuild=True` 时若整区读空且原缓存非空，按扫描失败恢复快照。
+- `_initialize_game()` 的"继续进度"分支改为 `rebuild=True`（内存为空，按界面重建缓存）。
+- `game_loop()`：命中 `_should_rebuild_character_cache()` 时 `refresh_character(rebuild=True)`，其余时候维持 `run_times % 2 == 0` 的属性刷新（`rebuild=False`）。
+- 测试：新增 `tests/test_currency_wars_character_cache.py`（8 条：遮挡保留、`rebuild` 允许清空、全空恢复快照、重建时机、通用角色空位/对换）；`test_currency_wars_equipment_and_guard.py` 的刷新桩支持 `rebuild` 并补透传断言。
+
+### 2.3 前后台通用角色（`on_off_field`）安置（`d834a55`）
+
+- 新增 `_park_flexible_character()`：通用角色被策略角色从前台换下后，优先安置到后台空位（受 `max_team_size` 约束），后台无空位时与 `priority` 最低的非攻略角色对换，两者都保持上场。
+- 接入 `_place_to_target()` 与 `place_flexible_field_character()` 两处替换路径。
+- 数据：18 个攻略文件（17 份正式攻略 + `template.json`）补充 `on_off_field` 字段并调整三类角色分配。
+- 测试：新增 `tests/test_currency_wars_flexible_field.py`（6 条）。
+
+### 2.4 纯冲级阶段刷新商店一次（`02300fd`）
+
+- `shopping()` 纯冲级分支（`3 < level < min_level`）去掉 `for _ in range(2)`，顺序执行"扫描购买 → `coins >= 2` 时 `press_key('d')` → 扫描购买"；备战席满、金币不足的停止边界不变。
+- 测试：`tests/test_cw_shopping_rush_level.py` `d` 断言 2 次 → 1 次，用例改名 `..._refreshes_once`。
+
+### 2.5 攻略优先级改为全局递减序列（`ba882c3`）
+
+- `load_strategy()` 三个分组共用一条 99 起的全局递减序列（顺序 `on_field` → `off_field` → `on_off_field`），目前落在 88–99 连续区间，组内组间都不再撞号；同区里核心角色一定高于前后台通用角色。
+- 测试：`test_currency_wars_flexible_field.py` 新增全局优先级回归（覆盖流萤场景）；原 `priority == 99` 断言改为全局编号断言。
+
+### 2.6 18 个攻略文件候选池统一 12 人（`ba882c3`）
+
+- 三类角色合计 12 名、互不重名，统一目标星级 2 星，落位按角色默认 `positioning`。
+- 补位规则：按"与首位角色（`on_field` 第一项）羁绊重合数 → 与策略全体羁绊重合数 → 费用低"排序补同羁绊角色；描述中明确"不带"的角色不补（雪衣、帕姆王、绯英、黄泉、阿格莱雅等）。
+- `成就12团队规模.json`：原 13 人删掉末位备选"加拉赫"，同步 `description` 文本。
+- 测试：`test_currency_wars_flexible_field.py` 新增"18 个攻略文件各 12 名唯一角色且都在角色表内"校验。
+
+---
+
+## 3. 兼容性与影响面
+
+- 攻略 JSON 字段不变，仍是 `on_field` / `off_field` / `on_off_field` 等既有结构；用户自定义攻略若不足 12 人不受影响，`priority` 在 `load_strategy()` 时按新全局规则重算。
+- CLI / HTTP / `--json` 接口协议与前端契约无变化。
+- 缓存改为权威后，手动拖拽换人需经 `swap_character_between_areas()` 同步才会进缓存（符合设计）；状态重置仅在每局开始前发生。
+
+---
+
+## 4. 测试与验证
+
+- 必跑集合：**141 passed**。
+- 全量套件：**306 passed, 1 failed, 2 skipped**（失败项 `test_trailblaze_power_level_names_follow_interface_language` 为俄语关卡名数据缺口，上游同样缺失）。
+- 新增测试文件：`tests/test_currency_wars_character_state_reset.py`、`tests/test_currency_wars_character_cache.py`、`tests/test_currency_wars_flexible_field.py`。
+- 修改测试文件：`tests/test_currency_wars_equipment_and_guard.py`、`tests/test_cw_shopping_rush_level.py`。
+
+---
+
+## 5. 未涵盖的遗留问题（后续处理）
+
+1. **同名角色共享 `Character` 对象**：`get_in_hand_area()` 不读备战席星级、`place_character()` 按下标取第一个，导致一星角色先于二星上场，`is_placed` 也会反向卡住第二个同名角色（如千冶·刃）。
+2. **第二局后台只识别 5 个槽位**：拖拽"完成"未生效，待查。
+3. `tasks/currency_wars/shared_constants.py` 第 13–14 行注释仍暗示主任务按节点穿装备，待与实现对齐。
+4. 刷开局模式 `notify` 置 `False`，99 局期间无完成通知。
+
+---
+
+## 6. 文档同步清单
+
+- `docs/upstream-delta.md`：F12 补"扫描只刷新属性"；F27 改为"刷新一次"；新增 F28（`on_off_field` 与 priority/12 人规则）、坑 #19（扫描读不到 ≠ 空位）；更新文件索引与测试期望数。
+- `ChangeLog2.0.md`：同步全局优先级与 12 人攻略、缓存修复、`on_off_field`、跨局重置、纯冲级刷新一次等用户可读条目。
