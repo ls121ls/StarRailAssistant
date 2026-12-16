@@ -963,6 +963,8 @@ class CurrencyWars(Executable):
             self.update_max_team_size()
             self.place_character()
             self.sell_character()
+            # 出战前：场上已满员时卖掉备战席里不会再上场的非攻略角色，腾出格子
+            self.sell_in_hand_non_strategy_characters()
             if not self.battle():
                 if self.skip_current_round:  # 前台无角色，跳过本轮剩余流程
                     self.skip_current_round = False
@@ -1555,6 +1557,12 @@ class CurrencyWars(Executable):
                 characters_to_sell.append((i, character))
 
         # 执行出售操作
+        self._sell_characters(characters_to_sell)
+        logger.info("出售操作完成")
+        return len(characters_to_sell) > 0
+
+    def _sell_characters(self, characters_to_sell: list[tuple[int, Character]]) -> None:
+        """把备战席中指定的角色逐个拖到出售区，并同步本地备战席状态。"""
         for i, character in characters_to_sell:
             # 由于商店区域没有角色列表，直接执行拖拽
             sell_area = (0.05, 0.86)  # 出售区域
@@ -1566,8 +1574,30 @@ class CurrencyWars(Executable):
                 character.is_placed = False
             logger.info(f"已出售角色：{character.name}")
             self.operator.sleep(0.5)
-        logger.info("出售操作完成")
-        return len(characters_to_sell) > 0
+
+    def sell_in_hand_non_strategy_characters(self) -> bool:
+        """出战前清理：场上已满员时，出售备战席（未上场）中的非攻略角色。
+
+        场上满员后新来的攻略角色只能替换场上的低优先级角色，备战席里的非攻略
+        角色不会再有机会上场，留着只会占备战席格子、挡住商店购买；未满员时
+        保留，它们仍可用于补人口。
+        """
+        if self.current_team_size < self.max_team_size:
+            return False
+        characters_to_sell = [
+            (i, character)
+            for i, character in enumerate(self.in_hand_character)
+            if character is not None and character.name not in self.strategy_characters
+        ]
+        if not characters_to_sell:
+            logger.info("场上已满员，备战席没有非攻略角色需要出售")
+            return False
+        names = "、".join(character.name for _, character in characters_to_sell)
+        logger.info(
+            f"场上已满员（{self.current_team_size}/{self.max_team_size}），"
+            f"出售备战席中的非攻略角色：{names}")
+        self._sell_characters(characters_to_sell)
+        return True
 
     # 人口计数（当前/上限）的识别区域：某些事件会让原本只占 1 个人口的角色改为占 2 个，
     # 原本刚好满编的阵容就会超出上限，此时游戏会静默拒绝出战（点了没有任何反应）。
@@ -2612,6 +2642,7 @@ class CurrencyWars(Executable):
         """
         将手中的角色放置到前台或后台（严格先放前台角色，再放后台角色，确保前台优先占位）
         队伍不满时优先放空位，队伍满时仅替换低priority角色
+        前三轮只处理攻略角色；非攻略角色放到最后，只在未满员时补空位
         :return: 至少有一个角色放置成功返回 True，否则返回 False
         """
         # 第一次遍历：仅处理前台角色（Positioning.OnField / OnOffField），优先占满编队
@@ -2619,6 +2650,8 @@ class CurrencyWars(Executable):
         for i, character in enumerate(self.in_hand_character):
             if character is None or character.is_placed:
                 continue
+            if character.name not in self.strategy_characters:
+                continue  # 非攻略角色留到最后补空位，满员时不上场
             if character.name in self.strategy_flexible_names:
                 continue  # 通用角色留给第三轮，前面两轮会把它锁死在单一区域
             if character.position == Positioning.OffField:
@@ -2631,6 +2664,8 @@ class CurrencyWars(Executable):
         logger.info("=== 放置后台角色 ===")
         for i, character in enumerate(self.in_hand_character):
             if character is None or character.is_placed:
+                continue
+            if character.name not in self.strategy_characters:
                 continue
             if character.name in self.strategy_flexible_names:
                 continue
@@ -2651,11 +2686,47 @@ class CurrencyWars(Executable):
                 self.operator.sleep(2)
                 self.handle_special_event()
 
+        # 第四次遍历：非攻略角色兜底补空位（只在未满员时，且只补空位不替换）
+        self.place_non_strategy_fillers()
+
         # 若前台为空，则从后台提升一个角色到前台第一个位置，避免出现前台全空的情况
         self.ensure_on_field_not_empty()
 
         logger.info("角色放置完成")
         return True
+
+    def place_non_strategy_fillers(self) -> bool:
+        """用备战席中的非攻略角色补空位。
+
+        非攻略角色只作为未满员时的过渡人口：满员后不再自动上场（也不会替换场上
+        的同定位角色）；未满员时也只在攻略角色全部处理完后、仍有余位才补位，
+        避免抢先占掉攻略角色（如 `on_off_field` 通用角色）的位置再被换下。
+        """
+        if self.current_team_size >= self.max_team_size:
+            logger.info("场上已满员，非攻略角色不再自动上场")
+            return False
+        logger.info("=== 非攻略角色补空位 ===")
+        placed = False
+        for target_attr, area_type, excluded_position in (
+                ("on_field_character", "前台", Positioning.OffField),
+                ("off_field_character", "后台", Positioning.OnField)):
+            for i, character in enumerate(self.in_hand_character):
+                if character is None or character.is_placed:
+                    continue
+                if character.name in self.strategy_characters:
+                    continue
+                if character.name in self.strategy_flexible_names:
+                    continue
+                if self.current_team_size >= self.max_team_size:
+                    break
+                if character.position == excluded_position:
+                    continue
+                if self._place_to_target(
+                        i, getattr(self, target_attr), area_type, allow_replace=False):
+                    placed = True
+                    self.operator.sleep(2)
+                    self.handle_special_event()
+        return placed
 
     def place_on_field_character(self, character_in_hand: int) -> bool:
         """将手中的角色放置到前台（前台角色专用，优先占位）"""
@@ -2755,9 +2826,13 @@ class CurrencyWars(Executable):
             self,
             character_in_hand: int,
             target_characters: list[Character | None],
-            area_type: str
+            area_type: str,
+            allow_replace: bool = True,
     ) -> bool:
-        """通用放置逻辑：适配前台/后台角色，处理空位放置和满员替换"""
+        """通用放置逻辑：适配前台/后台角色，处理空位放置和满员替换
+
+        ``allow_replace=False`` 时只允许补空位，不会替换场上已有角色（非攻略角色兜底用）。
+        """
         full_team = self.current_team_size >= self.max_team_size
 
         # 1. 基础有效性检查
@@ -2789,6 +2864,8 @@ class CurrencyWars(Executable):
                             f"角色 {character.name} 放置到{area_type}索引 {index}（空位）")
                     return success
             logger.info(f"{area_type}无空位可放置")
+            if not allow_replace:
+                return False
 
         # 3. 队伍已满时：仅替换低priority角色（不占用新名额）
         min_priority = character.priority if character.priority is not None else -1

@@ -203,6 +203,8 @@ def test_place_character_runs_flexible_pass(monkeypatch):
     task = _bare_task()
     feiying = Characters.get_character("绯英")
     task.strategy_flexible_names = {feiying.name}
+    task.on_field_character = [None, None, None, None]
+    task.off_field_character = [None] * 6
     task.in_hand_character = [feiying] + [None] * 9
     calls = []
     task.operator = type("_Op", (), {
