@@ -1,9 +1,9 @@
-# 货币战争 2026-12 修复说明：角色状态、出场缓存与攻略优先级
+# 货币战争 2026-12 修复说明：角色状态、出场缓存、非攻略角色处理与攻略优先级
 
 > **范围**：`tasks/currency_wars/`（`CurrencyWars.py`、`strategies/*.json`）与对应测试、文档。
-> **对应提交**：`a61bded`（已推送）、`d834a55`（已推送）、`02300fd`、`ba882c3`。
-> **日志来源**：`SRA20261214.log`、`SRA20261215.log`。
-> **关联文档**：`docs/upstream-delta.md`（F12 / F27 / F28 / 坑 #19）、`ChangeLog2.0.md`。
+> **对应提交**：`a61bded`、`d834a55`、`02300fd`、`ba882c3`、`023abff`（变更说明）、`0ccf9e4`（12-16 追加 F29/F30）。
+> **日志来源**：`SRA20261214.log`、`SRA20261215.log`、`SRA20261216.log`。
+> **关联文档**：`docs/upstream-delta.md`（F12 / F27 / F28 / F29 / F30 / 坑 #18 / 坑 #19）、`ChangeLog2.0.md`。
 
 ---
 
@@ -32,6 +32,14 @@
 - **现象**（`SRA20261215.log`）：19:49:21 升至 6 级后连续两次刷新都只扫到"未知角色：使敌人陷入【超级脆弱】…"的说明文本，白花 4 金币。
 - **原因**：`shopping()` 纯冲级分支保留了 `for _ in range(2)`，而升级后商店大概率已被前一轮扫空。
 - **修复**：改为"扫描购买 → 金币 >= 2 时刷新一次 → 扫描购买"（见 §2.4）。
+
+### 1.5 非攻略角色的出售与上场（`0ccf9e4`，F29 / F30）
+
+- **现象**（`SRA20261216.log`）：
+  - 场上满员后，备战席里的非攻略角色（黑天鹅、罗刹、长夜月等）永远不会再上场，却一直占着格子（F29）。
+  - 20:19:56 场上 6/7、前台 4/4 已满，非攻略角色长夜月先补进 `后台[2]` 空位，20:20:06 攻略通用角色火花再把长夜月换下——多一次无谓对换（F30）。
+  - 19:35:32 场上 5/5 满员时，非攻略角色罗刹（priority = 费用 3）替换了前台的非攻略角色桂乃芬（priority 1），非攻略角色之间按费用互相顶替（F30）。
+- **修复**：见 §2.7、§2.8。
 
 ---
 
@@ -77,6 +85,23 @@
 - `成就12团队规模.json`：原 13 人删掉末位备选"加拉赫"，同步 `description` 文本。
 - 测试：`test_currency_wars_flexible_field.py` 新增"18 个攻略文件各 12 名唯一角色且都在角色表内"校验。
 
+### 2.7 场满时出售备战席非攻略角色（12-16 追加，`0ccf9e4`，F29）
+
+- **背景**（`SRA20261216.log`）：`sell_character()` 只在备战席达到 8 个时才出售；场上满员后备战席里的非攻略角色不会再上场（新来的攻略角色只会替换场上低优先级角色），会一直占着格子直到本局结束（例如黑天鹅 19:23 一直被留到任务停止）。
+- 新增 `sell_in_hand_non_strategy_characters()`：`current_team_size >= max_team_size` 时，把备战席中不在 `strategy_characters` 的角色全部拖到出售区；未满员不卖（还能补人口）。
+- 调用点：`game_loop()` 中 `place_character()` → `sell_character()` 之后、`battle()` 之前。
+- 抽取 `_sell_characters()`：`_handle_sell_character()` 与新方法共用拖拽与状态更新逻辑，常规出售规则（非攻略、已达标且在场攻略角色）不变。
+- 测试：新增 `tests/test_currency_wars_sell_non_strategy.py`（4 条：场满卖非攻略、未满不卖、全攻略不卖、常规出售规则回归）。
+
+### 2.8 非攻略角色不再自动上场（12-16 追加，`0ccf9e4`，F30）
+
+- **背景**（`SRA20261216.log`）：`place_character()` 前三轮不区分攻略/非攻略，非攻略角色按默认站位参与放置，未满员时会抢在攻略通用角色之前占空位（长夜月先补 `后台[2]`、火花再换下），满员时还会替换场上的同定位非攻略角色（罗刹 3 费换桂乃芬 1 费）。
+- `place_character()` 前三轮（前台专用 → 后台专用 → 前后台通用）只处理 `strategy_characters` 中的攻略角色。
+- 新增 `place_non_strategy_fillers()`：场上已满员（`current_team_size >= max_team_size`）直接跳过，不再自动上场；未满员时等攻略角色处理完，再按「前台位 → 后台位」用非攻略角色补空位（保留开局初始非攻略角色过渡人口的能力）。
+- `_place_to_target(..., allow_replace=True)` 新增参数：`allow_replace=False` 时只补空位，目标区无空位直接返回，不进入替换分支。
+- 与 F29 配合：满员后非攻略角色不再上场，随后由 `sell_in_hand_non_strategy_characters()` 在出战前卖掉备战席里的非攻略角色。
+- 测试：新增 `tests/test_currency_wars_non_strategy_placement.py`（5 条：满员不上场、满员不替换非攻略、未满员仍可补空位、攻略通用角色优先于非攻略补位、满员时攻略角色仍可替换非攻略）；`tests/test_currency_wars_flexible_field.py` 的 `test_place_character_runs_flexible_pass` 补齐最小属性。
+
 ---
 
 ## 3. 兼容性与影响面
@@ -89,10 +114,10 @@
 
 ## 4. 测试与验证
 
-- 必跑集合：**141 passed**。
-- 全量套件：**306 passed, 1 failed, 2 skipped**（失败项 `test_trailblaze_power_level_names_follow_interface_language` 为俄语关卡名数据缺口，上游同样缺失）。
-- 新增测试文件：`tests/test_currency_wars_character_state_reset.py`、`tests/test_currency_wars_character_cache.py`、`tests/test_currency_wars_flexible_field.py`。
-- 修改测试文件：`tests/test_currency_wars_equipment_and_guard.py`、`tests/test_cw_shopping_rush_level.py`。
+- 必跑集合：**150 passed**。
+- 全量套件：**315 passed, 2 skipped, 1 deselected**（deselect 的是 `test_trailblaze_power_level_names_follow_interface_language` 俄语关卡名数据缺口，上游同样缺失；不 deselect 时为 1 failed）。
+- 新增测试文件：`tests/test_currency_wars_character_state_reset.py`、`tests/test_currency_wars_character_cache.py`、`tests/test_currency_wars_flexible_field.py`、`tests/test_currency_wars_sell_non_strategy.py`、`tests/test_currency_wars_non_strategy_placement.py`。
+- 修改测试文件：`tests/test_currency_wars_equipment_and_guard.py`、`tests/test_cw_shopping_rush_level.py`、`tests/test_currency_wars_flexible_field.py`。
 
 ---
 
@@ -107,5 +132,5 @@
 
 ## 6. 文档同步清单
 
-- `docs/upstream-delta.md`：F12 补"扫描只刷新属性"；F27 改为"刷新一次"；新增 F28（`on_off_field` 与 priority/12 人规则）、坑 #19（扫描读不到 ≠ 空位）；更新文件索引与测试期望数。
-- `ChangeLog2.0.md`：同步全局优先级与 12 人攻略、缓存修复、`on_off_field`、跨局重置、纯冲级刷新一次等用户可读条目。
+- `docs/upstream-delta.md`：基准更新为 `upstream/main @ 21d02bf`（`v2.28.0`）；F12 补"扫描只刷新属性"；F27 改为"刷新一次"；F28 更新 `place_character()` 三轮说明；新增 F29（场满时出售备战席非攻略角色）、F30（非攻略角色不自动上场）、坑 #19（扫描读不到 ≠ 空位），更新坑 #18（非攻略角色只补空位、不主动换人）；更新文件索引与测试期望数。
+- `ChangeLog2.0.md`：同步全局优先级与 12 人攻略、缓存修复、`on_off_field`、跨局重置、纯冲级刷新一次、场满出售非攻略角色、非攻略角色不自动上场等用户可读条目。
