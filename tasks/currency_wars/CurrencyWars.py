@@ -977,10 +977,13 @@ class CurrencyWars(Executable):
             if self.is_game_over:  # 任务已被标记为停止, 需要退出循环
                 break
             self.handle_special_event()
-            self.shopping()
+            # 开启「最终关卡前停止任务」时，3-7 备战阶段不保留金币，尽量花完
+            next_round = self._read_preparation_round()
+            spend_all = next_round is not None and self._should_stop_before_final_stage(next_round)
+            self.shopping(spend_all=spend_all)
 
             run_times += 1
-            current_round = self._read_preparation_round()
+            current_round = next_round if next_round is not None else self._read_preparation_round()
             if current_round is not None:
                 self._note_round(current_round)
             if self._should_rebuild_character_cache(current_round):
@@ -1502,63 +1505,41 @@ class CurrencyWars(Executable):
 
     def sell_character(self):
         """
-        实现角色出售逻辑，确保备战席不超过8个角色
-        :return: bool - 出售操作是否成功
+        备战席达到 8 个时出售备战席中的非攻略角色。
+
+        攻略角色不再自动出售：同名角色共享 Character 单例，is_placed / stars
+        无法区分场上与备战席副本，按「达标且已上场」出售会误卖 2 星攻略角色。
+        :return: bool - 无需出售或已腾出空位返回 True，备战席仍满返回 False
         """
-        max_attempts = 5
-        attempt = 0
-
-        while attempt < max_attempts:
-            if self.in_hand_character_count < 8:
-                logger.info("备战席未满，跳过出售角色")
-                return True
-            logger.info("备战席已满，尝试出售角色")
-            if not self._handle_sell_character():
-                # 常规条件下没有可出售目标，重复扫描只会得到同样结果，直接进入强制出售
-                logger.info("没有符合出售条件的角色，提前进入强制出售流程")
-                break
-            self.get_in_hand_area()  # 检测空位，确保没有新插入的角色
-            attempt += 1
-
-        # 超过最大尝试次数仍未成功出售时的逻辑
-        logger.warning(f"已尝试{attempt}次出售角色，备战席仍为满状态，将强制执行出售")
-        self._handle_sell_character(force=True)
-        self.get_in_hand_area()  # 最后更新备战席状态
-
         if self.in_hand_character_count < 8:
-            logger.info("强制出售角色成功")
+            logger.info("备战席未满，跳过出售角色")
             return True
-        else:
-            logger.error("强制出售角色失败，备战席仍为满状态")
-            return False
+        logger.info("备战席已满，尝试出售角色")
+        if self._handle_sell_character():
+            self.get_in_hand_area()  # 检测空位，确保没有新插入的角色
+        if self.in_hand_character_count < 8:
+            logger.info("出售角色成功")
+            return True
+        logger.info("备战席已满但没有可出售的非攻略角色（攻略角色不会自动出售）")
+        return False
 
-    def _handle_sell_character(self, force=False) -> bool:
+    def _handle_sell_character(self) -> bool:
         """
-        角色出售逻辑
-        :param force: bool - 是否强制出售所有角色（包括已放置的角色）
+        出售备战席中的非攻略角色（攻略角色不自动出售）
         :return: 是否存在可出售角色
         """
-        # 创建需要出售的角色索引列表
         characters_to_sell: list[tuple[int, Character]] = []
         for i, character in enumerate(self.in_hand_character):
             if character is None:
                 continue
-            if force:
-                # 强制出售
-                logger.info(f"强制出售角色：{character.name}")
-                characters_to_sell.append((i, character))
-            elif character.name not in self.strategy_characters.keys():
-                # 不在攻略中的角色
-                logger.info(f"出售非攻略角色：{character.name}")
-                characters_to_sell.append((i, character))
-            elif character.stars >= self.strategy_characters[character.name] and character.is_placed:
-                # 已满足攻略要求的角色
-                logger.info(f"出售满足攻略要求的角色：{character.name}")
-                characters_to_sell.append((i, character))
+            if character.name in self.strategy_characters:
+                continue  # 攻略角色不自动出售，避免同名共享对象导致误卖
+            logger.info(f"出售非攻略角色：{character.name}")
+            characters_to_sell.append((i, character))
 
-        # 执行出售操作
-        self._sell_characters(characters_to_sell)
-        logger.info("出售操作完成")
+        if characters_to_sell:
+            self._sell_characters(characters_to_sell)
+            logger.info("出售操作完成")
         return len(characters_to_sell) > 0
 
     def _sell_characters(self, characters_to_sell: list[tuple[int, Character]]) -> None:
@@ -2319,7 +2300,13 @@ class CurrencyWars(Executable):
         return self._handle_selection_event((0.24, 0.30, 0.86, 0.38),
                                             self.strategy_special_events.get("机心巧匠", ""))
 
-    def shopping(self):
+    def shopping(self, spend_all: bool = False):
+        """购物流程。
+
+        ``spend_all=True`` 时忽略 ``min_coins`` 保留线，尽量把金币花完（3-7 前停止任务用）。
+        """
+        if spend_all:
+            logger.info("最终关卡前停止任务已开启：本阶段不保留金币，尽量把金币花完")
         # 商店名称与价格的识别区域，槽位换算也依赖这两个边界
         scan_region = (0.19, 0.26, 0.88, 0.31)
 
@@ -2416,8 +2403,8 @@ class CurrencyWars(Executable):
                 logger.info(f"金币不足4（当前{coins}），退出购物循环")
                 break
 
-            # 非超频模式：检查金币是否满足保留要求（预判刷新后结果）
-            if not self.is_overclock:
+            # 非超频模式：检查金币是否满足保留要求（预判刷新后结果）；spend_all 时跳过保留线
+            if not self.is_overclock and not spend_all:
                 # 最小保留数校验：当前金币 < 最小保留数 → 直接退出
                 if coins < self.min_coins:
                     logger.info(f"当前金币 {coins} 小于最低保留数量 {self.min_coins}，退出购物循环")
@@ -2638,11 +2625,19 @@ class CurrencyWars(Executable):
         self.recommend_encounter_partners = ""
         logger.info("已卸载当前攻略，角色优先级已重置")
 
+    def _is_name_on_field(self, name: str) -> bool:
+        """场上（前台 + 后台）是否已有同名角色。"""
+        return any(
+            c is not None and c.name == name
+            for c in self.on_field_character + self.off_field_character
+        )
+
     def place_character(self) -> bool:
         """
         将手中的角色放置到前台或后台（严格先放前台角色，再放后台角色，确保前台优先占位）
         队伍不满时优先放空位，队伍满时仅替换低priority角色
         前三轮只处理攻略角色；非攻略角色放到最后，只在未满员时补空位
+        同名角色已在场时不再用备战席副本放置/替换
         :return: 至少有一个角色放置成功返回 True，否则返回 False
         """
         # 第一次遍历：仅处理前台角色（Positioning.OnField / OnOffField），优先占满编队
@@ -2650,6 +2645,8 @@ class CurrencyWars(Executable):
         for i, character in enumerate(self.in_hand_character):
             if character is None or character.is_placed:
                 continue
+            if self._is_name_on_field(character.name):
+                continue  # 同名角色已在场：不能用备战席副本替换/重复上场
             if character.name not in self.strategy_characters:
                 continue  # 非攻略角色留到最后补空位，满员时不上场
             if character.name in self.strategy_flexible_names:
@@ -2665,6 +2662,8 @@ class CurrencyWars(Executable):
         for i, character in enumerate(self.in_hand_character):
             if character is None or character.is_placed:
                 continue
+            if self._is_name_on_field(character.name):
+                continue
             if character.name not in self.strategy_characters:
                 continue
             if character.name in self.strategy_flexible_names:
@@ -2679,6 +2678,8 @@ class CurrencyWars(Executable):
         logger.info("=== 放置前后台通用角色 ===")
         for i, character in enumerate(self.in_hand_character):
             if character is None or character.is_placed:
+                continue
+            if self._is_name_on_field(character.name):
                 continue
             if character.name not in self.strategy_flexible_names:
                 continue
@@ -2712,6 +2713,8 @@ class CurrencyWars(Executable):
                 ("off_field_character", "后台", Positioning.OnField)):
             for i, character in enumerate(self.in_hand_character):
                 if character is None or character.is_placed:
+                    continue
+                if self._is_name_on_field(character.name):
                     continue
                 if character.name in self.strategy_characters:
                     continue
@@ -2758,6 +2761,9 @@ class CurrencyWars(Executable):
         if not character or character.is_placed:
             logger.warning(f"备战席索引 {character_in_hand} 无有效角色或角色已放置")
             return False
+        if self._is_name_on_field(character.name):
+            logger.info(f"{character.name} 已在场上，跳过用备战席副本替换")
+            return False
 
         if self.current_team_size < self.max_team_size:
             for area_type, characters, area_name in (
@@ -2780,6 +2786,8 @@ class CurrencyWars(Executable):
                 ('on_field', self.on_field_character)):
             for index, existing in enumerate(characters):
                 if existing is None or existing.name in self.strategy_characters:
+                    continue
+                if existing.name == character.name:
                     continue
                 candidates.append((existing.priority or 0, area_type, index, existing))
         if not candidates:
@@ -2844,6 +2852,9 @@ class CurrencyWars(Executable):
         if not character or character.is_placed:
             logger.warning(f"备战席索引 {character_in_hand} 无有效角色或角色已放置")
             return False
+        if self._is_name_on_field(character.name):
+            logger.info(f"{character.name} 已在场上，跳过用备战席副本替换")
+            return False
 
         # 确定目标区域类型
         target_area_type = 'on_field' if area_type == "前台" else 'off_field'
@@ -2875,6 +2886,8 @@ class CurrencyWars(Executable):
             # if existing_char is None:
             if existing_char is None or existing_char.priority is None:
                 continue
+            if existing_char.name == character.name:
+                continue  # 不用备战席同名副本替换场上的同名角色
             # existing_priority = existing_char.priority if existing_char.priority is not None else -1
             # if existing_priority < min_priority:
             if existing_char.priority < min_priority:
@@ -2936,7 +2949,8 @@ class CurrencyWars(Executable):
 
         candidates = [(c.priority if c.priority is not None else 0, i)
                       for i, c in enumerate(self.off_field_character)
-                      if c is not None and c.name not in self.strategy_characters]
+                      if c is not None and c.name not in self.strategy_characters
+                      and c.name != character.name]
         if not candidates:
             logger.info(f"通用角色 {character.name} 留在备战席：后台无可替换的非攻略角色")
             return False

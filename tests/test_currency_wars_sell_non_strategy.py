@@ -103,8 +103,8 @@ def test_field_full_with_only_strategy_characters_does_nothing():
     assert task.in_hand_character[1] is not None
 
 
-def test_handle_sell_character_keeps_original_rules():
-    """重构后常规出售规则不变：非攻略 + 已达标且已上场的攻略角色会被卖。"""
+def test_handle_sell_character_never_sells_strategy_characters():
+    """只自动出售非攻略角色：攻略角色即使达标且同名在场也不会被卖（避免误卖 2 星绯英）。"""
     task = _task()
     task.in_hand_character[0] = _character("非攻略甲")
     maxed_placed = _character("攻略角色", cost=2, stars=2, is_placed=True)
@@ -115,11 +115,21 @@ def test_handle_sell_character_keeps_original_rules():
 
     assert task._handle_sell_character() is True
 
-    assert [call[:2] for call in task.operator.drags] == [
-        task.in_hand_area[0],
-        task.in_hand_area[1],
-    ]
+    assert [call[:2] for call in task.operator.drags] == [task.in_hand_area[0]]
     assert task.in_hand_character[0] is None
-    assert task.in_hand_character[1] is None
-    assert maxed_placed.is_placed is False
+    assert task.in_hand_character[1] is maxed_placed
+    assert maxed_placed.is_placed is True
     assert task.in_hand_character[2] is not_ready
+
+
+def test_sell_character_does_not_force_sell_strategy_characters():
+    """备战席满 8 且全是攻略角色时跳过出售，不再 force 全卖。"""
+    task = _task()
+    task.strategy_characters = {"攻略角色": 2}
+    for i in range(8):
+        task.in_hand_character[i] = _character("攻略角色", cost=2, stars=2, is_placed=True)
+
+    assert task.sell_character() is False
+
+    assert task.operator.drags == []
+    assert task.in_hand_character_count == 8

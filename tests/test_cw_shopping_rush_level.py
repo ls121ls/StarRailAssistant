@@ -45,14 +45,14 @@ class _ShoppingStub:
     shopping = CurrencyWars.shopping
     handle_special_event = lambda self: None  # noqa: E731
 
-    def __init__(self, *, ocr_result, coins, levels):
+    def __init__(self, *, ocr_result, coins, levels, is_overclock=True, min_coins=0):
         self.operator = _Operator(ocr_result)
         self.store_area = [(0.25, 0.18), (0.40, 0.18), (0.55, 0.18),
                            (0.68, 0.18), (0.80, 0.18)]
         self.strategy_characters = {"那刻夏": 3}
         self.skip_shop_refresh = False
-        self.is_overclock = True  # 跳过 min_coins 保留线，专注购物循环本身
-        self.min_coins = 0
+        self.is_overclock = is_overclock
+        self.min_coins = min_coins
         self.min_level = 7
         self.mid_level = 10
         self._coins = iter(coins)
@@ -113,4 +113,37 @@ def test_rush_level_stops_when_bench_is_full():
     stub.shopping()
 
     assert stub.operator.pressed == ["f"]
+    assert stub.operator.clicked[-1] == (0.5, 0.55)
+
+
+def test_spend_all_ignores_min_coins_reserve():
+    """最终关卡前停止任务开启时：金币低于 min_coins 也继续刷新，直到不足 4。"""
+    stub = _ShoppingStub(
+        ocr_result=[],
+        coins=[20, 18, 16, 14, 12, 10, 8, 6, 4, 2],
+        levels=[7] * 10,
+        is_overclock=False,
+        min_coins=30,
+    )
+    stub.mid_level = 7  # 不触发升级，只验证刷新花光金币
+
+    stub.shopping(spend_all=True)
+
+    assert stub.operator.pressed.count("d") == 9
+    assert stub.operator.clicked[-1] == (0.5, 0.55)
+
+
+def test_default_shopping_keeps_min_coins_reserve():
+    """默认购物仍遵守 min_coins 保留线（对比 spend_all）。"""
+    stub = _ShoppingStub(
+        ocr_result=[],
+        coins=[20],
+        levels=[7],
+        is_overclock=False,
+        min_coins=30,
+    )
+
+    stub.shopping()
+
+    assert stub.operator.pressed == []
     assert stub.operator.clicked[-1] == (0.5, 0.55)
