@@ -1,9 +1,9 @@
 # 货币战争 2026-12 修复说明：角色状态、出场缓存、非攻略角色处理与攻略优先级
 
 > **范围**：`tasks/currency_wars/`（`CurrencyWars.py`、`strategies/*.json`）与对应测试、文档。
-> **对应提交**：`a61bded`、`d834a55`、`02300fd`、`ba882c3`、`023abff`（变更说明）、`0ccf9e4`（12-16 追加 F29/F30）。
-> **日志来源**：`SRA20261214.log`、`SRA20261215.log`、`SRA20261216.log`。
-> **关联文档**：`docs/upstream-delta.md`（F12 / F27 / F28 / F29 / F30 / 坑 #18 / 坑 #19）、`ChangeLog2.0.md`。
+> **对应提交**：`a61bded`、`d834a55`、`02300fd`、`ba882c3`、`023abff`（变更说明）、`0ccf9e4`（12-16 追加 F29/F30）、`f55b701`（最终关卡前停止改勾选框）、`790d8b8`（12-17 追加：攻略角色不自动出售、同名不互相替换、3-7 前花光金币）。
+> **日志来源**：`SRA20261214.log`、`SRA20261215.log`、`SRA20261216.log`、`SRA20261217.log`。
+> **关联文档**：`docs/upstream-delta.md`（F06 / F12 / F27 / F28 / F29 / F30 / F31 / 坑 #18 / 坑 #19）、`ChangeLog2.0.md`。
 
 ---
 
@@ -90,8 +90,8 @@
 - **背景**（`SRA20261216.log`）：`sell_character()` 只在备战席达到 8 个时才出售；场上满员后备战席里的非攻略角色不会再上场（新来的攻略角色只会替换场上低优先级角色），会一直占着格子直到本局结束（例如黑天鹅 19:23 一直被留到任务停止）。
 - 新增 `sell_in_hand_non_strategy_characters()`：`current_team_size >= max_team_size` 时，把备战席中不在 `strategy_characters` 的角色全部拖到出售区；未满员不卖（还能补人口）。
 - 调用点：`game_loop()` 中 `place_character()` → `sell_character()` 之后、`battle()` 之前。
-- 抽取 `_sell_characters()`：`_handle_sell_character()` 与新方法共用拖拽与状态更新逻辑，常规出售规则（非攻略、已达标且在场攻略角色）不变。
-- 测试：新增 `tests/test_currency_wars_sell_non_strategy.py`（4 条：场满卖非攻略、未满不卖、全攻略不卖、常规出售规则回归）。
+- 抽取 `_sell_characters()`：`_handle_sell_character()` 与新方法共用拖拽与状态更新逻辑；12-17 起常规出售规则改为只出售非攻略角色（见 §2.9）。
+- 测试：新增 `tests/test_currency_wars_sell_non_strategy.py`（5 条：场满卖非攻略、未满不卖、全攻略不卖、攻略角色不自动出售、备战席全攻略时不 force 全卖）。
 
 ### 2.8 非攻略角色不再自动上场（12-16 追加，`0ccf9e4`，F30）
 
@@ -101,6 +101,13 @@
 - `_place_to_target(..., allow_replace=True)` 新增参数：`allow_replace=False` 时只补空位，目标区无空位直接返回，不进入替换分支。
 - 与 F29 配合：满员后非攻略角色不再上场，随后由 `sell_in_hand_non_strategy_characters()` 在出战前卖掉备战席里的非攻略角色。
 - 测试：新增 `tests/test_currency_wars_non_strategy_placement.py`（5 条：满员不上场、满员不替换非攻略、未满员仍可补空位、攻略通用角色优先于非攻略补位、满员时攻略角色仍可替换非攻略）；`tests/test_currency_wars_flexible_field.py` 的 `test_place_character_runs_flexible_pass` 补齐最小属性。
+
+### 2.9 攻略角色不自动出售、同名不互相替换、3-7 前花光金币（12-17 追加，`790d8b8`，F29/F31/F06）
+
+- **攻略角色不自动出售（F29 修订）**：`_handle_sell_character()` 不再执行「`stars >= 目标星级 且 is_placed` → 出售满足攻略要求的角色」分支，只出售非攻略角色；`sell_character()` 删除备战席满时的 `force=True` 全卖兜底，备战席满 8 且全是攻略角色时直接跳过。原因：同名角色共享 `Character` 单例，`is_placed`/`stars` 无法区分场上与备战席副本，会把 2 星绯英当成「已达标且已上场」误卖。
+- **同名角色不互相替换（F31）**：新增 `_is_name_on_field()`；`place_character()` 四轮与 `place_non_strategy_fillers()` 跳过同名已在场的备战席副本；`_place_to_target()` / `place_flexible_field_character()` / `_park_flexible_character()` 的替换候选排除同名角色。约定不读取备战席星级，只按名字拦截（修复 1 星花火替换场上 2 星花火）。
+- **3-7 前花光金币（F06 扩展）**：`game_loop()` 在 `shopping()` 前读取下一关卡；若开启 `stopBeforeFinalStage` 且为 3-7，则 `shopping(spend_all=True)` 跳过 `min_coins` 保留线，金币不足 4 才停，尽量花完后再停止任务。未开启停止时仍按 `min_coins` 保留金币。
+- 测试：新增 `tests/test_currency_wars_same_name_guard.py`（3 条：同名不替换/通用角色同名不替换/满员替换候选排除同名）；`tests/test_currency_wars_sell_non_strategy.py` 改为断言攻略角色不被卖、全攻略满席不 force 全卖；`tests/test_cw_shopping_rush_level.py` 新增 `spend_all` 与默认保留线对比 2 条。
 
 ---
 
@@ -114,16 +121,16 @@
 
 ## 4. 测试与验证
 
-- 必跑集合：**150 passed**。
-- 全量套件：**315 passed, 2 skipped, 1 deselected**（deselect 的是 `test_trailblaze_power_level_names_follow_interface_language` 俄语关卡名数据缺口，上游同样缺失；不 deselect 时为 1 failed）。
-- 新增测试文件：`tests/test_currency_wars_character_state_reset.py`、`tests/test_currency_wars_character_cache.py`、`tests/test_currency_wars_flexible_field.py`、`tests/test_currency_wars_sell_non_strategy.py`、`tests/test_currency_wars_non_strategy_placement.py`。
-- 修改测试文件：`tests/test_currency_wars_equipment_and_guard.py`、`tests/test_cw_shopping_rush_level.py`、`tests/test_currency_wars_flexible_field.py`。
+- 必跑集合：**156 passed**。
+- 全量套件：**321 passed, 2 skipped, 1 deselected**（deselect 的是 `test_trailblaze_power_level_names_follow_interface_language` 俄语关卡名数据缺口，上游同样缺失；不 deselect 时为 1 failed）。
+- 新增测试文件：`tests/test_currency_wars_character_state_reset.py`、`tests/test_currency_wars_character_cache.py`、`tests/test_currency_wars_flexible_field.py`、`tests/test_currency_wars_sell_non_strategy.py`、`tests/test_currency_wars_non_strategy_placement.py`、`tests/test_currency_wars_same_name_guard.py`。
+- 修改测试文件：`tests/test_currency_wars_equipment_and_guard.py`、`tests/test_cw_shopping_rush_level.py`、`tests/test_currency_wars_flexible_field.py`、`tests/test_currency_wars_sell_non_strategy.py`。
 
 ---
 
 ## 5. 未涵盖的遗留问题（后续处理）
 
-1. **同名角色共享 `Character` 对象**：`get_in_hand_area()` 不读备战席星级、`place_character()` 按下标取第一个，导致一星角色先于二星上场，`is_placed` 也会反向卡住第二个同名角色（如千冶·刃）。
+1. **同名角色共享 `Character` 对象**：`get_in_hand_area()` 不读备战席星级；已通过 F31 禁止同名替换、F29 停止自动出售攻略角色做兜底，但仍未按副本区分星级/状态（例如 2 星副本不会主动替换场上 1 星副本，需要靠游戏合成/人工处理）。
 2. **第二局后台只识别 5 个槽位**：拖拽"完成"未生效，待查。
 3. `tasks/currency_wars/shared_constants.py` 第 13–14 行注释仍暗示主任务按节点穿装备，待与实现对齐。
 4. 刷开局模式 `notify` 置 `False`，99 局期间无完成通知。
@@ -132,5 +139,5 @@
 
 ## 6. 文档同步清单
 
-- `docs/upstream-delta.md`：基准更新为 `upstream/main @ 21d02bf`（`v2.28.0`）；F12 补"扫描只刷新属性"；F27 改为"刷新一次"；F28 更新 `place_character()` 三轮说明；新增 F29（场满时出售备战席非攻略角色）、F30（非攻略角色不自动上场）、坑 #19（扫描读不到 ≠ 空位），更新坑 #18（非攻略角色只补空位、不主动换人）；更新文件索引与测试期望数。
-- `ChangeLog2.0.md`：同步全局优先级与 12 人攻略、缓存修复、`on_off_field`、跨局重置、纯冲级刷新一次、场满出售非攻略角色、非攻略角色不自动上场等用户可读条目。
+- `docs/upstream-delta.md`：基准更新为 `upstream/main @ 21d02bf`（`v2.28.0`）；F06 补 3-7 前 `shopping(spend_all=True)` 与勾选框位置；F12 补"扫描只刷新属性"；F27 改为"刷新一次"；F28 更新 `place_character()` 三轮说明；F29 改为攻略角色不自动出售；新增 F30（非攻略角色不自动上场）、F31（同名角色不互相替换）、坑 #19（扫描读不到 ≠ 空位），更新坑 #18；更新文件索引与测试期望数。
+- `ChangeLog2.0.md`：同步全局优先级与 12 人攻略、缓存修复、`on_off_field`、跨局重置、纯冲级刷新一次、场满出售非攻略角色、非攻略角色不自动上场、攻略角色不自动出售、同名不互相替换、3-7 前花光金币等用户可读条目。

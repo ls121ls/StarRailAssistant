@@ -102,6 +102,7 @@ dotnet build SRAFrontend/SRAFrontend.sln -c Debug
 | F28 | 攻略 `on_off_field` 前后台通用角色 | 后端 + 数据 | `CurrencyWars.py`、`strategies/*.json` | 核心（上游无此方法） |
 | F29 | 场满时出售备战席非攻略角色 | 后端 | `CurrencyWars.py` | 修复类 |
 | F30 | 非攻略角色不自动上场（仅未满员时最后补空位） | 后端 | `CurrencyWars.py` | 修复类 |
+| F31 | 同名角色不互相替换（不读备战席星级） | 后端 | `CurrencyWars.py` | 修复类 |
 
 ---
 
@@ -375,6 +376,10 @@ FINAL_STAGE_ROUND = (3, 7)
 5. `_run()` 结尾：`stopped_before_final_stage` 时跳过 `handle_ending()`，返回 `not _is_stop_requested()`
 6. `CosmicStrifeTask.run()`：常规与刷开局两条分支都把配置赋给
    `cw_task/rs_task.stop_before_final_stage_enabled`
+7. `game_loop()` 在 `shopping()` 前读取下一关卡：若开启停止且为 3-7，则调用
+   `shopping(spend_all=True)`——跳过 `min_coins` 保留线，金币不足 4 才停，尽量把金币
+   花完后再停止任务并汇报；从存档继续直接落在 3-7 时在循环前停止，不经过购物。
+   默认（未开启停止）仍按 `min_coins` 保留金币。
 
 **对应测试**：`test_currency_wars_pause.py`（含默认关闭用例）
 
@@ -976,12 +981,11 @@ if 3 < level < self.min_level:
 |---|---|
 | `sell_in_hand_non_strategy_characters()` | `current_team_size >= max_team_size`（与 `_place_to_target()` 的满员判定一致）时，把 `in_hand_character` 中不在 `strategy_characters` 的角色全部拖到出售区；未满员时不卖（还能补人口） |
 | `game_loop()` | 调用顺序：`place_character()` → `sell_character()` → `sell_in_hand_non_strategy_characters()` → `battle()`（即"出战前"） |
-| `_sell_characters()` | 从 `_handle_sell_character()` 抽出的拖拽循环，两处共用；常规出售规则（非攻略、已达标且已在场的攻略角色）不变 |
+| `_sell_characters()` | 从 `_handle_sell_character()` 抽出的拖拽循环，两处共用；只出售非攻略角色 |
 
 **注意**
 
-- 只卖非攻略角色；已达标的攻略角色（`stars >= 目标 且 is_placed`）仍只由
-  `sell_character()`（备战席满 8）处理。
+- 只卖非攻略角色；攻略角色不再自动出售（原「`stars >= 目标 且 is_placed` → 出售满足攻略要求的角色」分支与备战席满时的 `force` 全卖兜底均已删除）。原因：同名角色共享 `Character` 单例，`is_placed` / `stars` 无法区分场上与备战席副本，`stars >= 目标 且 is_placed` 会把 2 星绯英当成「已达标且已上场」误卖；备战席满 8 且全是攻略角色时现在直接跳过出售（`sell_character()` 返回 `False`）。
 - 满员判定用 `current_team_size >= max_team_size`（缓存人数与人口上限），不要用
   前后台格子是否占满：前台 4 格 + 后台 6 格，但人口可能还没到上限。
 - 与 `_withdraw_character()`（人口超限撤场，备战席满时改为卖场上角色）是两回事。
@@ -1022,6 +1026,30 @@ if 3 < level < self.min_level:
   （见 `tests/test_currency_wars_non_strategy_placement.py` 最后一条）。
 
 **对应测试**：`tests/test_currency_wars_non_strategy_placement.py`
+
+---
+
+### F31 同名角色不互相替换（不读备战席星级）
+
+**问题**：同名角色共享 `Character` 单例（`characters.py::get_character`），`get_in_hand_area()`
+不读备战席星级（`count_stars=False`），`is_placed` / `stars` 在场上与备战席副本间共享；
+`place_character()` 按槽位顺序取第一个未放置副本、`_place_to_target()` 只比较 `priority`，
+可能出现备战席 1 星花火替换场上 2 星花火，或同名副本被反复尝试放置。
+
+**实现**（不读取备战席星级，只按名字拦截）
+
+| 位置 | 行为 |
+|---|---|
+| `_is_name_on_field(name)` | 检查前台 + 后台是否已有同名角色 |
+| `place_character()` / `place_non_strategy_fillers()` | 同名角色已在场时跳过备战席副本，不放置也不替换 |
+| `_place_to_target()` / `place_flexible_field_character()` / `_park_flexible_character()` | 替换候选排除与待放置角色同名的场上角色 |
+
+**注意**
+
+- 用户约定：不要求读备战席星级，但同名副本绝不能替换场上同名角色；合并上游时保留这层守卫。
+- 与坑 #18 的关系：18 讲非攻略角色补位规则，本条讲同名副本互斥。
+
+**对应测试**：`tests/test_currency_wars_same_name_guard.py`
 
 ---
 
@@ -1077,6 +1105,7 @@ tests/test_currency_wars_invest_strategy.py
 tests/test_currency_wars_non_strategy_placement.py
 tests/test_currency_wars_pause.py
 tests/test_currency_wars_reroll_rounds.py
+tests/test_currency_wars_same_name_guard.py
 tests/test_currency_wars_sell_non_strategy.py
 tests/test_cw_shopping_ocr.py
 tests/test_cw_shopping_rush_level.py
@@ -1086,7 +1115,7 @@ tests/test_cw_shopping_rush_level.py
 
 | 文件 | 差异主题 |
 |---|---|
-| `tasks/currency_wars/CurrencyWars.py` | F01/F03/F04/F05/F06/F07/F08/F09/F10/F11/F12/F27/F28/F29/F30 |
+| `tasks/currency_wars/CurrencyWars.py` | F01/F03/F04/F05/F06/F07/F08/F09/F10/F11/F12/F27/F28/F29/F30/F31 |
 | `tasks/currency_wars/RerollStart.py` | F01/F02/F03/F05 |
 | `tasks/CosmicStrifeTask.py` | F01/F13 |
 | `tasks/StartGameTask.py` | F17（游戏路径回退） |
@@ -1163,8 +1192,9 @@ tasks/currency_wars/strategies/template3.json
   tests/test_currency_wars_flexible_field.py \
   tests/test_currency_wars_sell_non_strategy.py \
   tests/test_currency_wars_non_strategy_placement.py \
+  tests/test_currency_wars_same_name_guard.py \
   tests/test_browser_login_session.py -q
-# 期望：150 passed
+# 期望：156 passed
 ```
 
 **全量（约 50 秒）**
@@ -1172,7 +1202,7 @@ tasks/currency_wars/strategies/template3.json
 ```bash
 .venv/Scripts/python.exe -m pytest tests/ -q \
   --deselect tests/test_russian_localization.py::test_trailblaze_power_level_names_follow_interface_language
-# 期望：315 passed, 2 skipped, 1 deselected
+# 期望：321 passed, 2 skipped, 1 deselected
 # （deselect 的是上游俄语关卡名数据缺口 test_trailblaze_power_level_names_follow_interface_language，
 #   不 deselect 时表现为 1 failed，与本地功能无关）
 ```
@@ -1307,8 +1337,9 @@ dotnet build SRAFrontend/SRAFrontend.sln -c Debug
     `priority`（非攻略 = 费用）互相顶替（日志里的「流萤替换灵砂」属于上游规则）。
     本地 F30 起：前三轮只处理攻略角色，非攻略角色由 `place_non_strategy_fillers()`
     在未满员时最后补空位（不替换）；满员后不再自动上场（出战前由 F29 卖掉备战席里的
-    非攻略角色）。合并上游时不要把非攻略角色放回前三轮，也不要删掉未满员时的兜底补位
-    （开局只有初始非攻略角色，否则会空场）。
+    非攻略角色）。同名角色已在场时由 `_is_name_on_field()` 直接跳过（F31，不读备战席
+    星级），攻略角色也不再自动出售（F29）。合并上游时不要把非攻略角色放回前三轮，
+    也不要删掉未满员时的兜底补位（开局只有初始非攻略角色，否则会空场）。
     其余规则不变：
     - `load_strategy()` 会把攻略 `off_field` 角色的 `position` 强制设为 `OffField`，
       它们**永远不会去前台**——即使 priority 高达 93~99，也替换不了前台的非攻略角色；
