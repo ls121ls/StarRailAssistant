@@ -348,7 +348,7 @@ INVEST_ENV_CLICK_Y    = 0.27    # 环境卡片的点击高度
 | C# 模型 | `CosmicStrifeConfig.IsCurrencyWarsStopBeforeFinalStage`（`TasksConfig.cs`） |
 | Python 模型 | `config.CosmicStrife.isCurrencyWarsStopBeforeFinalStage`（`npm run modelgen` 生成） |
 | 任务属性 | `CurrencyWars.stop_before_final_stage_enabled`（`__init__` 默认 `False`） |
-| 前端 | 货币战争「高级设置」Expander 里的「最终关卡前停止任务」ToggleSwitch |
+| 前端 | 货币战争主面板（积分奖励下方）的「最终关卡前停止任务」CheckBox（原为「高级设置」Expander 里的 ToggleSwitch） |
 
 > 早期版本是模块级常量 `STOP_BEFORE_FINAL_STAGE = True`（硬编码开启、必须改代码）。
 > 现在常量已删除，改由配置控制，默认 `false`：**不开启就会自动打完 3-7**。

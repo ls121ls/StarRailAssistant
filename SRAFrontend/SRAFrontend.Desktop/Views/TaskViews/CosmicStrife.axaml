@@ -102,6 +102,10 @@
                                           ToolTip.Tip="{x:Static lang:Resources.EnablePointRewardsToolTip}"
                                           IsChecked="{Binding CosmicStrifeConfig.IsCurrencyWarsPointRewardsEnabled}" />
 
+                            <CheckBox Content="{x:Static lang:Resources.CurrencyWarsStopBeforeFinalStageText}"
+                                      ToolTip.Tip="{x:Static lang:Resources.CurrencyWarsStopBeforeFinalStageTooltip}"
+                                      IsChecked="{Binding CosmicStrifeConfig.IsCurrencyWarsStopBeforeFinalStage}" />
+
                             <Separator/>
 
                             <StackPanel IsVisible="{Binding CosmicStrifeConfig.IsCurrencyWarsRerollEnabled}" Margin="0,4,0,0" Spacing="4">
@@ -160,9 +164,6 @@
                                                   IsChecked="{Binding CosmicStrifeConfig.IsCurrencyWarsSkipHarvestCrystals}" />
                                     <ToggleSwitch OnContent="{x:Static lang:Resources.CurrencyWarsSkipEquipText}"
                                                   IsChecked="{Binding CosmicStrifeConfig.IsCurrencyWarsSkipEquip}" />
-                                    <ToggleSwitch OnContent="{x:Static lang:Resources.CurrencyWarsStopBeforeFinalStageText}"
-                                                  ToolTip.Tip="{x:Static lang:Resources.CurrencyWarsStopBeforeFinalStageTooltip}"
-                                                  IsChecked="{Binding CosmicStrifeConfig.IsCurrencyWarsStopBeforeFinalStage}" />
                                 </StackPanel>
                             </Expander>
                         </StackPanel>
