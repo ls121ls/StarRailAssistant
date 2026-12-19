@@ -103,6 +103,9 @@ dotnet build SRAFrontend/SRAFrontend.sln -c Debug
 | F29 | 场满时出售备战席非攻略角色 | 后端 | `CurrencyWars.py` | 修复类 |
 | F30 | 非攻略角色不自动上场（仅未满员时最后补空位） | 后端 | `CurrencyWars.py` | 修复类 |
 | F31 | 同名角色不互相替换（不读备战席星级） | 后端 | `CurrencyWars.py` | 修复类 |
+| F32 | 备战席扫描清空合成/出售后的幽灵槽位 | 后端 | `CurrencyWars.py` | 修复类 |
+| F33 | 通用角色按优先级替换更低优先级的通用角色 | 后端 + 数据 | `CurrencyWars.py`、`strategies/*.json` | 行为变更 |
+| F34 | `ThreadStoppedError` 按正常停止处理 | 后端 | `CurrencyWars.py` | 修复类 |
 
 ---
 
@@ -380,6 +383,9 @@ FINAL_STAGE_ROUND = (3, 7)
    `shopping(spend_all=True)`——跳过 `min_coins` 保留线，金币不足 4 才停，尽量把金币
    花完后再停止任务并汇报；从存档继续直接落在 3-7 时在循环前停止，不经过购物。
    默认（未开启停止）仍按 `min_coins` 保留金币。
+8. `_run()` 单独捕获 `ThreadStoppedError`：人工停止/停止事件置位是协作停止信号，不再走
+   `except Exception`（不记 ERROR、不发「货币战争任务异常」邮件），返回
+   `not _is_stop_requested()` 按「已停止」处理（见 F34）。
 
 **对应测试**：`test_currency_wars_pause.py`（含默认关闭用例）
 
@@ -511,6 +517,9 @@ STAGE_STATE_TIMEOUT = 40     # 本地从 15 秒放宽到 40 秒
   出场角色的成员集合只由 `swap_character_between_areas()`（上下角色）改变，缓存是权威的；
   某个槽位读不到时保留原值，只有 `rebuild=True` 才允许写成空位。
   整区一个都没读到时，即便 `rebuild=True` 也按扫描失败恢复快照（见坑 #19）。
+- **备战席扫描传 `rebuild=True`**（`get_in_hand_area(force=True, rebuild=True)`）：
+  备战席会在合成升星、出售、对换后合法腾空，不清理会留下幽灵槽位（见 F32）；
+  整片备战席读不到时恢复快照，避免弹窗遮挡清空。
 - **重建时机**（`_should_rebuild_character_cache()`）：进局首次读到备战关卡、
   以及每个位面的第一关（`x-1`，即刚打完上个位面 boss）。其余时候
   `refresh_character()` 每 2 轮只刷新星级/装备。
@@ -936,8 +945,8 @@ if 3 < level < self.min_level:
 ### F28 攻略 `on_off_field` 前后台通用角色
 
 **目的**：攻略里的角色分三类——只会去前台（`on_field`）、只会去后台（`off_field`）、
-两边都能用（`on_off_field`）。第三类在补位时不挑区域，优先进前台；满员时只替换
-非攻略角色，避免把攻略点名的核心挤下场。
+两边都能用（`on_off_field`）。第三类在补位时不挑区域，优先进前台；满员时优先替换
+非攻略角色，其次按优先级替换更低的通用角色，避免把攻略点名的核心挤下场。
 
 **数据**：18 份内置攻略在 `on_field` / `off_field` 之外增加 `on_off_field`
 （`{"角色名": 目标星级}`），与现有两份同构。每份攻略的候选池统一为 **12 名角色**
@@ -951,8 +960,8 @@ if 3 < level < self.min_level:
 | 位置 | 行为 |
 |---|---|
 | `load_strategy()` | 读 `on_off_field`，登记到 `strategy_flexible_names`；三组共用一条全局递减 priority（`on_field` 99 起 → `off_field` → `on_off_field` 最后），组间不再撞车，同区里 `on_field`/`off_field` 核心一定高于通用角色 |
-| `place_character()` | 分三轮处理攻略角色：前台专用角色 → 后台专用角色 → 通用角色，通用角色放最后，避免被单一区域锁死；非攻略角色由第四轮 `place_non_strategy_fillers()` 兜底（见 F30） |
-| `place_flexible_field_character()` | 未满员时按「前台空位 → 后台空位」补位（优先前台）；满员时只在前台/后台找**非攻略**角色替换，后台优先、优先级低者优先 |
+| `place_character()` | 分三轮处理攻略角色：前台专用角色 → 后台专用角色 → 通用角色（按优先级从高到低处理，高优先级先选目标），通用角色放最后，避免被单一区域锁死；非攻略角色由第四轮 `place_non_strategy_fillers()` 兜底（见 F30） |
+| `place_flexible_field_character()` | 未满员时按「前台空位 → 后台空位」补位（优先前台）；满员时在前台/后台找替换目标（后台优先、优先级低者优先）：① 任意非攻略角色；② 优先级**严格低于自己**的攻略通用角色（`on_off_field`，如绯英 91 顶掉灵砂 88）；③ `on_field` / `off_field` 专用攻略角色不可被通用角色替换（见 F33） |
 | `_park_flexible_character()` | 通用角色被策略角色从前台换下后，优先安置到后台空位；后台没有空位或名额已满时，与后台最低 priority 的非攻略角色对换，两者都保持上场 |
 
 **注意**
@@ -964,6 +973,9 @@ if 3 < level < self.min_level:
   的原则以覆写/追加钩子方式挂回，不要用它替换上游的 `place_character()` 主体。
 - 前端 `Strategy.cs` 目前不解析 `on_off_field`（只用于展示 `Name` / `Title`，不回写文件），
   因此不补字段不会丢数据；若将来前端要展示该字段，按 §7 第 11 条同时改四个资源文件。
+- 通用角色之间的先后顺序即优先级：`成就S2欢愉6` 的 `on_off_field` 已把绯英移到灵砂之前
+  （火花 92 → 绯英 91 → 千冶·刃 90 → 星期日 89 → 灵砂 88），6 人口满员时绯英会顶掉灵砂；
+  若某份攻略仍希望灵砂优先，把灵砂写在绯英前面即可。
 
 **对应测试**：`tests/test_currency_wars_character_cache.py`、`tests/test_currency_wars_flexible_field.py`、`tests/test_currency_wars_invest_strategy.py`
 
@@ -1053,6 +1065,80 @@ if 3 < level < self.min_level:
 
 ---
 
+### F32 备战席扫描清空合成/出售后的幽灵槽位
+
+**问题**（20261219 日志）：3 张火花（19:36:09）、星期日（19:48:14）、银狼LV.999（19:48:15）
+购买后合成升星，对应备战席槽位被游戏腾空；但 `get_in_hand_area(True)` 只传
+`force=True`，`_get_character_in_area()` 的 `rebuild` 仍是默认 `False`，空槽 OCR 读不到
+时保留旧缓存：
+
+- 19:37:34 `区域[2] 未识别到角色，保留缓存值：火花`，之后 19:40:52 买银狼被游戏放进
+  slot2（19:41:43 备战席 `[银狼, 星期日, 银狼, 真珠, None, 绯英]`），证明该槽早已为空；
+- 19:48:56 / 19:48:58 保留幽灵星期日、银狼LV.999，19:49:13 备战席显示 4 人
+  （实际只有 2 星星期日 + 绯英 2 人），19:49:14 星期日被重复处理两次。
+
+**实现**
+
+| 位置 | 行为 |
+|---|---|
+| `get_in_hand_area(force=False, rebuild=False)` | 新增 `rebuild` 参数并透传给 `_get_character_in_area()`；`rebuild=True` 时 OCR 读不到的槽位写成空位 |
+| `get_in_hand_area()` 整区保护 | `rebuild=True` 且整片备战席读不到时恢复快照，避免弹窗遮挡清空备战席；若快照里的角色全是 `is_placed=True`（最后一张同名副本合成进场上后被消耗），允许清空，不恢复幽灵 |
+| `game_loop()` | 每轮开始调用 `get_in_hand_area(True, rebuild=True)`（此时已处理完特殊事件，界面干净） |
+| `_free_in_hand_index()` | 缓存无空位时补扫也传 `rebuild=True`，避免幽灵槽位让「备战席已满」误判 |
+
+**注意**
+
+- 出场区域（前台/后台）仍保持 `rebuild=False`（只刷属性），不要把这个改动套过去；
+  备战席每轮 `force=True` 全量重扫，即使被遮挡清空也会在下一轮恢复。
+- 默认 `rebuild=False` 的 `get_in_hand_area()` 保留原语义（出售后补扫只填空槽），
+  避免调用方无意清缓存。
+
+**对应测试**：`tests/test_currency_wars_character_cache.py`
+
+---
+
+### F33 通用角色按优先级替换更低优先级的通用角色
+
+**问题**（20261219 日志）：`成就S2欢愉6` 6 人口满员时场上全是攻略角色
+（银狼、花火、灵砂、火花、爻光、真珠），通用角色绯英（priority 88）每轮都记录
+`绯英无低priority的非攻略角色可替换`；用户希望绯英顶掉灵砂，把攻略 `on_off_field`
+调整为 火花 92 → 绯英 91 → 千冶·刃 90 → 星期日 89 → 灵砂 88，但旧规则
+`place_flexible_field_character()` 只替换非攻略角色，攻略通用角色之间永远不会互相替换。
+
+**实现**
+
+| 位置 | 行为 |
+|---|---|
+| `place_flexible_field_character()` | 满员替换候选：① 任意非攻略角色；② `existing.name in strategy_flexible_names` 且 `existing.priority < character.priority` 的通用角色；③ `on_field` / `off_field` 专用攻略角色跳过（无论优先级）；候选仍按 priority 最低者优先（非攻略 priority 1~5 必然优先于通用角色 88+） |
+| `place_character()` 第三轮 | 通用角色按 priority 从高到低处理（`flexible_indices.sort(..., reverse=True)`），高优先级先选目标，避免低优先级先占位又被高优先级换一遍（如星期日 89 先换下灵砂 88、绯英 91 再换下星期日） |
+| `strategies/成就S2欢愉6.json` | `on_off_field` 顺序改为 火花、绯英、千冶·刃、星期日、灵砂（灵砂移到末尾，作为第 7 位治疗备选） |
+
+**注意**
+
+- 仍不允许通用角色替换 `on_field` / `off_field` 专用核心（`strategy_characters` 且不在
+  `strategy_flexible_names`），与 F28 的设计目标一致。
+- 同名守卫（F31）仍先于候选筛选：同名已在场时直接返回。
+- 合并上游时不要退回「通用角色只换非攻略」的旧候选条件，否则攻略里通用角色的顺序失效。
+
+**对应测试**：`tests/test_currency_wars_flexible_field.py`
+
+---
+
+### F34 `ThreadStoppedError` 按正常停止处理
+
+**问题**（20261219 日志）：19:51:11 战斗等待中人工停止任务，operator 抛出
+`ThreadStoppedError: 图像识别中断: 线程已停止`；`_run()` 的 `except Exception` 把它当成
+任务异常：记 ERROR、调用 `_notify_exception()`（邮件开启时会发「货币战争任务异常」邮件），
+并返回 `False` 显示任务失败。
+
+**实现**：`_run()` 在 `except Exception` 之前单独 `except ThreadStoppedError`：
+记 INFO「收到停止信号，货币战争任务已停止」，不发异常通知，返回
+`not self._is_stop_requested()`（与最终关卡前停止的返回约定一致）。
+
+**对应测试**：`tests/test_currency_wars_pause.py`
+
+---
+
 ## 4. 文件级索引
 
 ### 4.1 本地新增（上游没有）
@@ -1115,7 +1201,7 @@ tests/test_cw_shopping_rush_level.py
 
 | 文件 | 差异主题 |
 |---|---|
-| `tasks/currency_wars/CurrencyWars.py` | F01/F03/F04/F05/F06/F07/F08/F09/F10/F11/F12/F27/F28/F29/F30/F31 |
+| `tasks/currency_wars/CurrencyWars.py` | F01/F03/F04/F05/F06/F07/F08/F09/F10/F11/F12/F27/F28/F29/F30/F31/F32/F33/F34 |
 | `tasks/currency_wars/RerollStart.py` | F01/F02/F03/F05 |
 | `tasks/CosmicStrifeTask.py` | F01/F13 |
 | `tasks/StartGameTask.py` | F17（游戏路径回退） |
@@ -1194,7 +1280,7 @@ tasks/currency_wars/strategies/template3.json
   tests/test_currency_wars_non_strategy_placement.py \
   tests/test_currency_wars_same_name_guard.py \
   tests/test_browser_login_session.py -q
-# 期望：156 passed
+# 期望：166 passed
 ```
 
 **全量（约 50 秒）**
@@ -1202,7 +1288,7 @@ tasks/currency_wars/strategies/template3.json
 ```bash
 .venv/Scripts/python.exe -m pytest tests/ -q \
   --deselect tests/test_russian_localization.py::test_trailblaze_power_level_names_follow_interface_language
-# 期望：321 passed, 2 skipped, 1 deselected
+# 期望：331 passed, 2 skipped, 1 deselected
 # （deselect 的是上游俄语关卡名数据缺口 test_trailblaze_power_level_names_follow_interface_language，
 #   不 deselect 时表现为 1 failed，与本地功能无关）
 ```
@@ -1344,7 +1430,9 @@ dotnet build SRAFrontend/SRAFrontend.sln -c Debug
     - `load_strategy()` 会把攻略 `off_field` 角色的 `position` 强制设为 `OffField`，
       它们**永远不会去前台**——即使 priority 高达 93~99，也替换不了前台的非攻略角色；
     - 攻略 `on_field` 只有 4 个名额，若核心角色（如阿格莱雅、风堇）整局没刷出，
-      前台仍可能长期保留开局/事件给的非攻略角色。
+      前台仍可能长期保留开局/事件给的非攻略角色；
+    - 满员时通用角色（`on_off_field`）除替换非攻略角色外，还可按优先级替换**优先级更低**
+      的通用角色（F33，如绯英 91 顶掉灵砂 88），但 `on_field`/`off_field` 专用角色仍不可被替换。
     排查时先确认攻略 `on_field` 角色是否真的到手，再看 `is_placed` 残留（第 16 条）。
 
 19. **出场角色缓存是权威的，扫描「读不到」不等于「空位」**
@@ -1370,6 +1458,10 @@ dotnet build SRAFrontend/SRAFrontend.sln -c Debug
       （`x-1`，即刚打完上个位面 boss）传 `rebuild=True`；其余时候每 2 轮的
       `refresh_character()` 只刷属性。上下角色由 `swap_character_between_areas()`
       第 2831 行同步缓存，不需要额外重扫。
+    - **备战席例外（F32）**：备战席会在合成升星/出售/对换后合法腾空，主循环每轮
+      `get_in_hand_area(True, rebuild=True)` 把读不到的槽位清空（整片读不到时恢复快照）。
+      不要把「读不到就保留」套回备战席，否则会留下幽灵槽位（20261219 日志：3 张
+      火花/星期日/银狼合成 2 星后，空槽缓存一直保留，备战席人数虚高）。
 
     理由：出场角色的成员集合只由程序自己的拖拽改变，缓存本来就是权威的；
     「成员靠扫描维护」这个假设一开始就不成立，扫描只该负责星级、装备这类属性。

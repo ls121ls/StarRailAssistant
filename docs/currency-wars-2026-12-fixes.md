@@ -1,9 +1,9 @@
-# 货币战争 2026-12 修复说明：角色状态、出场缓存、非攻略角色处理与攻略优先级
+# 货币战争 2026-12 修复说明：角色状态、出场缓存、非攻略角色处理、通用角色替换与攻略优先级
 
 > **范围**：`tasks/currency_wars/`（`CurrencyWars.py`、`strategies/*.json`）与对应测试、文档。
 > **对应提交**：`a61bded`、`d834a55`、`02300fd`、`ba882c3`、`023abff`（变更说明）、`0ccf9e4`（12-16 追加 F29/F30）、`f55b701`（最终关卡前停止改勾选框）、`790d8b8`（12-17 追加：攻略角色不自动出售、同名不互相替换、3-7 前花光金币）。
-> **日志来源**：`SRA20261214.log`、`SRA20261215.log`、`SRA20261216.log`、`SRA20261217.log`。
-> **关联文档**：`docs/upstream-delta.md`（F06 / F12 / F27 / F28 / F29 / F30 / F31 / 坑 #18 / 坑 #19）、`ChangeLog2.0.md`。
+> **日志来源**：`SRA20261214.log`、`SRA20261215.log`、`SRA20261216.log`、`SRA20261217.log`、`SRA20261219.log`。
+> **关联文档**：`docs/upstream-delta.md`（F06 / F12 / F27 / F28 / F29 / F30 / F31 / F32 / F33 / F34 / 坑 #18 / 坑 #19）、`ChangeLog2.0.md`。
 
 ---
 
@@ -109,6 +109,13 @@
 - **3-7 前花光金币（F06 扩展）**：`game_loop()` 在 `shopping()` 前读取下一关卡；若开启 `stopBeforeFinalStage` 且为 3-7，则 `shopping(spend_all=True)` 跳过 `min_coins` 保留线，金币不足 4 才停，尽量花完后再停止任务。未开启停止时仍按 `min_coins` 保留金币。
 - 测试：新增 `tests/test_currency_wars_same_name_guard.py`（3 条：同名不替换/通用角色同名不替换/满员替换候选排除同名）；`tests/test_currency_wars_sell_non_strategy.py` 改为断言攻略角色不被卖、全攻略满席不 force 全卖；`tests/test_cw_shopping_rush_level.py` 新增 `spend_all` 与默认保留线对比 2 条。
 
+### 2.10 备战席幽灵槽位、通用角色按优先级替换、停止信号按正常停止（12-19 追加，F32/F33/F34）
+
+- **备战席幽灵槽位（F32，`SRA20261219.log`）**：3 张火花（19:36:09）、星期日（19:48:14）、银狼LV.999（19:48:15）购买合成 2 星后，对应备战席槽位被游戏腾空，但 `get_in_hand_area(True)` 仍用 `rebuild=False`，OCR 读不到就保留旧缓存（19:37:34 保留幽灵火花；19:48:56/58 保留幽灵星期日与银狼，19:49:13 显示 4 人实际 2 人）。修复：`get_in_hand_area(force=False, rebuild=False)` 新增 `rebuild` 参数并透传；主循环每轮改为 `get_in_hand_area(True, rebuild=True)`，`_free_in_hand_index()` 补扫同样传 `rebuild=True`；整片备战席读不到时恢复快照防遮挡；出场区域仍保持 `rebuild=False`。
+- **通用角色按优先级替换（F33）**：`place_flexible_field_character()` 满员候选由「只换非攻略角色」扩展为「非攻略角色优先，其次替换优先级更低的攻略通用角色（`on_off_field`）」，`on_field`/`off_field` 专用核心仍不可被替换；`place_character()` 第三轮按 priority 从高到低处理通用角色，避免低优先级先占位再被换一遍。攻略 `成就S2欢愉6` 的 `on_off_field` 顺序调整为 火花 → 绯英 → 千冶·刃 → 星期日 → 灵砂（灵砂作为第 7 位治疗备选），6 人口满员时绯英（91）可顶掉灵砂（88）。
+- **停止信号按正常停止（F34）**：`_run()` 单独捕获 `ThreadStoppedError`，人工停止不再走 `except Exception`（不记 ERROR、不发「货币战争任务异常」邮件），按 `not _is_stop_requested()` 返回「已停止」。
+- 测试：`tests/test_currency_wars_character_cache.py` 新增 4 条（部分槽位可识别时清幽灵、整片读不到恢复快照、最后一张同名副本合成进场上允许清空、默认 `rebuild=False` 保留缓存）；`tests/test_currency_wars_flexible_field.py` 新增 5 条（通用角色替换更低优先级通用角色、不替换更高优先级通用角色、不替换专用攻略角色、优先替换非攻略角色、第三轮按优先级排序）；`tests/test_currency_wars_pause.py` 新增 1 条（`ThreadStoppedError` 按正常停止）。
+
 ---
 
 ## 3. 兼容性与影响面
@@ -121,8 +128,8 @@
 
 ## 4. 测试与验证
 
-- 必跑集合：**156 passed**。
-- 全量套件：**321 passed, 2 skipped, 1 deselected**（deselect 的是 `test_trailblaze_power_level_names_follow_interface_language` 俄语关卡名数据缺口，上游同样缺失；不 deselect 时为 1 failed）。
+- 必跑集合：**166 passed**。
+- 全量套件：**331 passed, 2 skipped, 1 deselected**（deselect 的是 `test_trailblaze_power_level_names_follow_interface_language` 俄语关卡名数据缺口，上游同样缺失；不 deselect 时为 1 failed）。
 - 新增测试文件：`tests/test_currency_wars_character_state_reset.py`、`tests/test_currency_wars_character_cache.py`、`tests/test_currency_wars_flexible_field.py`、`tests/test_currency_wars_sell_non_strategy.py`、`tests/test_currency_wars_non_strategy_placement.py`、`tests/test_currency_wars_same_name_guard.py`。
 - 修改测试文件：`tests/test_currency_wars_equipment_and_guard.py`、`tests/test_cw_shopping_rush_level.py`、`tests/test_currency_wars_flexible_field.py`、`tests/test_currency_wars_sell_non_strategy.py`。
 
@@ -139,5 +146,5 @@
 
 ## 6. 文档同步清单
 
-- `docs/upstream-delta.md`：基准更新为 `upstream/main @ 21d02bf`（`v2.28.0`）；F06 补 3-7 前 `shopping(spend_all=True)` 与勾选框位置；F12 补"扫描只刷新属性"；F27 改为"刷新一次"；F28 更新 `place_character()` 三轮说明；F29 改为攻略角色不自动出售；新增 F30（非攻略角色不自动上场）、F31（同名角色不互相替换）、坑 #19（扫描读不到 ≠ 空位），更新坑 #18；更新文件索引与测试期望数。
-- `ChangeLog2.0.md`：同步全局优先级与 12 人攻略、缓存修复、`on_off_field`、跨局重置、纯冲级刷新一次、场满出售非攻略角色、非攻略角色不自动上场、攻略角色不自动出售、同名不互相替换、3-7 前花光金币等用户可读条目。
+- `docs/upstream-delta.md`：基准更新为 `upstream/main @ 21d02bf`（`v2.28.0`）；F06 补 3-7 前 `shopping(spend_all=True)`、勾选框位置与 `ThreadStoppedError` 处理；F12 补"扫描只刷新属性"与备战席 `rebuild=True`；F27 改为"刷新一次"；F28 更新 `place_character()` 三轮说明与通用角色替换规则；F29 改为攻略角色不自动出售；新增 F30（非攻略角色不自动上场）、F31（同名角色不互相替换）、F32（备战席幽灵槽位清理）、F33（通用角色按优先级替换通用角色）、F34（`ThreadStoppedError` 按正常停止）、坑 #19（扫描读不到 ≠ 空位，含备战席例外），更新坑 #18；更新文件索引与测试期望数。
+- `ChangeLog2.0.md`：同步全局优先级与 12 人攻略、缓存修复、`on_off_field`、跨局重置、纯冲级刷新一次、场满出售非攻略角色、非攻略角色不自动上场、攻略角色不自动出售、同名不互相替换、3-7 前花光金币、通用角色按优先级替换、备战席幽灵槽位、停止信号按正常停止等用户可读条目。
