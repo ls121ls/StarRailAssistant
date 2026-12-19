@@ -160,6 +160,87 @@ def test_rebuild_keeps_genuinely_empty_area_without_snapshot():
 
 
 # --------------------------------------------------------------------------
+# 备战席：合成升星后清掉幽灵槽位
+# --------------------------------------------------------------------------
+
+def _name_rows(name: str):
+    """构造一条可被 OCR 角色名解析识别的结果（坐标用于拼行）。"""
+    return [([[0, 0], [10, 0], [10, 10], [0, 10]], name, 0.99)]
+
+
+class _ScriptedOperator(_FakeOperator):
+    """按调用顺序返回不同的 OCR 结果，模拟「部分槽位有角色、其余为空」。"""
+
+    def __init__(self, results):
+        super().__init__()
+        self._results = list(results)
+
+    def ocr(self, **kwargs):
+        return self._results.pop(0) if self._results else []
+
+
+def test_bench_rebuild_clears_ghost_slots_after_synthesis(cache_character):
+    """合成升星/出售腾空的槽位在 rebuild=True 时必须清空，不能留下幽灵缓存。
+
+    20261219 日志：3 张火花、星期日、银狼合成 2 星后，空槽仍保留旧角色，
+    备战席人数虚高、每轮重复尝试放置。
+    """
+    ghost_sunday = Characters.new_character("测试幽灵星期日")
+    ghost_silver = Characters.new_character("测试幽灵银狼")
+    real = Characters.new_character("测试备战席角色")
+    try:
+        task = _bare_task(_ScriptedOperator([
+            _name_rows(real.name),  # slot0 真实角色
+            [], [], [], [],         # slot1~4 空（其中 slot1/2 是幽灵）
+            _name_rows(cache_character.name),  # slot5 真实角色
+            [], [], [],
+        ]))
+        task.in_hand_character = [real, ghost_sunday, ghost_silver, None, None,
+                                  cache_character, None, None, None]
+
+        task.get_in_hand_area(force=True, rebuild=True)
+
+        assert task.in_hand_character == [real, None, None, None, None,
+                                          cache_character, None, None, None]
+    finally:
+        for c in (ghost_sunday, ghost_silver, real):
+            Characters.characters.pop(c.name, None)
+
+
+def test_bench_rebuild_keeps_snapshot_when_whole_area_unreadable(cache_character):
+    """整片备战席都读不到（弹窗遮挡）时保留快照，不能把备战席清空。"""
+    task = _bare_task(_FakeOperator(ocr_rows=[]))
+    task.in_hand_character[0] = cache_character
+
+    task.get_in_hand_area(force=True, rebuild=True)
+
+    assert task.in_hand_character[0] is cache_character
+
+
+def test_bench_rebuild_clears_when_last_bench_copy_synthesized_into_field(cache_character):
+    """备战席最后一张同名副本合成进场上（is_placed=True）后腾空，不能被当成遮挡恢复。"""
+    task = _bare_task(_FakeOperator(ocr_rows=[]))
+    cache_character.is_placed = True
+    task.in_hand_character[0] = cache_character
+    try:
+        task.get_in_hand_area(force=True, rebuild=True)
+
+        assert task.in_hand_character == [None] * 9
+    finally:
+        cache_character.is_placed = False
+
+
+def test_bench_scan_without_rebuild_still_keeps_cache(cache_character):
+    """默认 rebuild=False 仍保留旧缓存（出售后强制扫描只用来补空槽，不清已有槽位）。"""
+    task = _bare_task(_FakeOperator(ocr_rows=[]))
+    task.in_hand_character[0] = cache_character
+
+    task.get_in_hand_area(force=True)
+
+    assert task.in_hand_character[0] is cache_character
+
+
+# --------------------------------------------------------------------------
 # 重建时机
 # --------------------------------------------------------------------------
 

@@ -1,6 +1,7 @@
 """货币战争：攻略 on_off_field（前后台通用角色）的回归测试。
 
-这类角色既能补前台也能补后台，满员时只替换非攻略角色，不能把攻略指定的核心挤下去。
+这类角色既能补前台也能补后台，满员时优先替换非攻略角色，其次替换优先级更低的
+攻略通用角色；不能把 on_field / off_field 专用攻略核心挤下去。
 攻略文件里每份都要带这个字段，且角色必须在角色表中，否则商店会买错人。
 """
 
@@ -11,7 +12,7 @@ from unittest.mock import PropertyMock
 import pytest
 
 from tasks.currency_wars.CurrencyWars import CurrencyWars
-from tasks.currency_wars.characters import Characters, Positioning
+from tasks.currency_wars.characters import Character, Characters, Positioning
 
 ROOT = Path(__file__).resolve().parents[1]
 STRATEGIES = ROOT / "tasks" / "currency_wars" / "strategies"
@@ -161,7 +162,7 @@ def test_flexible_character_replaces_non_strategy_in_back_field(monkeypatch):
 
 
 def test_flexible_character_keeps_strategy_lineup(monkeypatch):
-    """场上只有攻略角色时不替换：通用角色不能挤掉核心。"""
+    """场上只有攻略专用角色时不替换：通用角色不能挤掉核心。"""
     task = _bare_task()
     silver_wolf = Characters.get_character("银狼LV.999")
     pearl = Characters.get_character("真珠")
@@ -179,6 +180,147 @@ def test_flexible_character_keeps_strategy_lineup(monkeypatch):
     assert task.on_field_character[0] is silver_wolf
     assert task.off_field_character[0] is pearl
     assert feiying.is_placed is False
+
+
+def _swapping_swap(task: CurrencyWars):
+    """与真实对换一致：被换下的角色回到备战席原槽位，双方 is_placed 同步更新。"""
+    def swap(source_area_type, source_index, target_area_type, target_index):
+        assert source_area_type == "in_hand"
+        incoming = task.in_hand_character[source_index]
+        target = (task.on_field_character if target_area_type == "on_field"
+                  else task.off_field_character)
+        outgoing = target[target_index]
+        target[target_index] = incoming
+        task.in_hand_character[source_index] = outgoing
+        incoming.is_placed = True
+        if outgoing is not None:
+            outgoing.is_placed = False
+        return True
+    return swap
+
+
+def _temp_strategy_characters(*names: str):
+    """创建临时角色并返回；用完由调用方从 Characters.characters 移除。"""
+    return [Characters.new_character(name) for name in names]
+
+
+def test_flexible_character_replaces_lower_priority_flexible_strategy(monkeypatch):
+    """满员时通用角色可按优先级顶掉另一个通用角色（绯英 91 换下灵砂 88）。"""
+    task = _bare_task()
+    high, low, core = _temp_strategy_characters("测试通用高", "测试通用低", "测试前台核心")
+    high.priority, low.priority, core.priority = 91, 88, 99
+    task.strategy_characters = {high.name: 2, low.name: 2, core.name: 2}
+    task.strategy_flexible_names = {high.name, low.name}
+    task.on_field_character = [core, low, None, None]
+    task.off_field_character = [None, None]
+    task.in_hand_character = [high] + [None] * 8
+    task.max_team_size = 2
+    monkeypatch.setattr(CurrencyWars, "current_team_size", PropertyMock(return_value=2))
+    monkeypatch.setattr(task, "swap_character_between_areas", _swapping_swap(task))
+    try:
+        assert task.place_flexible_field_character(0) is True
+        assert task.on_field_character == [core, high, None, None]
+        assert task.in_hand_character[0] is low
+        assert high.is_placed is True
+        assert low.is_placed is False
+    finally:
+        for c in (high, low, core):
+            Characters.characters.pop(c.name, None)
+
+
+def test_flexible_character_does_not_replace_higher_priority_flexible_strategy(monkeypatch):
+    """通用角色不能顶掉优先级更高的通用角色（灵砂 88 不会换下绯英 91）。"""
+    task = _bare_task()
+    high, low, core = _temp_strategy_characters("测试通用高", "测试通用低", "测试前台核心")
+    high.priority, low.priority, core.priority = 91, 88, 99
+    task.strategy_characters = {high.name: 2, low.name: 2, core.name: 2}
+    task.strategy_flexible_names = {high.name, low.name}
+    task.on_field_character = [core, high, None, None]
+    task.off_field_character = [None, None]
+    task.in_hand_character = [low] + [None] * 8
+    task.max_team_size = 2
+    monkeypatch.setattr(CurrencyWars, "current_team_size", PropertyMock(return_value=2))
+    monkeypatch.setattr(task, "swap_character_between_areas", _swapping_swap(task))
+    try:
+        assert task.place_flexible_field_character(0) is False
+        assert task.on_field_character == [core, high, None, None]
+        assert task.in_hand_character[0] is low
+        assert low.is_placed is False
+    finally:
+        for c in (high, low, core):
+            Characters.characters.pop(c.name, None)
+
+
+def test_flexible_character_does_not_replace_dedicated_strategy(monkeypatch):
+    """即使优先级更低，on_field / off_field 专用攻略角色也不能被通用角色替换。"""
+    task = _bare_task()
+    flex, dedicated = _temp_strategy_characters("测试通用高", "测试前台核心")
+    flex.priority, dedicated.priority = 99, 50
+    task.strategy_characters = {flex.name: 2, dedicated.name: 2}
+    task.strategy_flexible_names = {flex.name}
+    task.on_field_character = [dedicated, None, None, None]
+    task.off_field_character = [None, None]
+    task.in_hand_character = [flex] + [None] * 8
+    task.max_team_size = 1
+    monkeypatch.setattr(CurrencyWars, "current_team_size", PropertyMock(return_value=1))
+    monkeypatch.setattr(task, "swap_character_between_areas", _swapping_swap(task))
+    try:
+        assert task.place_flexible_field_character(0) is False
+        assert task.on_field_character[0] is dedicated
+        assert task.in_hand_character[0] is flex
+    finally:
+        for c in (flex, dedicated):
+            Characters.characters.pop(c.name, None)
+
+
+def test_flexible_character_prefers_non_strategy_over_lower_flexible(monkeypatch):
+    """同时存在非攻略角色和更低优先级通用角色时，优先换掉非攻略角色。"""
+    task = _bare_task()
+    high, low, core = _temp_strategy_characters("测试通用高", "测试通用低", "测试前台核心")
+    high.priority, low.priority, core.priority = 91, 88, 99
+    outsider = Character("测试非攻略", 3, Positioning.OnField)
+    outsider.priority = 3
+    task.strategy_characters = {high.name: 2, low.name: 2, core.name: 2}
+    task.strategy_flexible_names = {high.name, low.name}
+    task.on_field_character = [core, low, outsider, None]
+    task.off_field_character = [None, None]
+    task.in_hand_character = [high] + [None] * 8
+    task.max_team_size = 3
+    monkeypatch.setattr(CurrencyWars, "current_team_size", PropertyMock(return_value=3))
+    monkeypatch.setattr(task, "swap_character_between_areas", _swapping_swap(task))
+    try:
+        assert task.place_flexible_field_character(0) is True
+        assert task.on_field_character == [core, low, high, None]
+        assert task.in_hand_character[0] is outsider
+    finally:
+        for c in (high, low, core):
+            Characters.characters.pop(c.name, None)
+
+
+def test_place_character_flexible_pass_runs_high_priority_first(monkeypatch):
+    """通用角色按优先级从高到低处理，高优先级先选目标，避免先占位再被换一遍。"""
+    task = _bare_task()
+    high, low = _temp_strategy_characters("测试通用高", "测试通用低")
+    high.priority, low.priority = 91, 88
+    task.strategy_characters = {high.name: 2, low.name: 2}
+    task.strategy_flexible_names = {high.name, low.name}
+    task.on_field_character = [None, None, None, None]
+    task.off_field_character = [None] * 6
+    task.in_hand_character = [low, high] + [None] * 7
+    calls = []
+    task.operator = type("_Op", (), {
+        "sleep": staticmethod(lambda *_: None),
+    })()
+    monkeypatch.setattr(task, "handle_special_event", lambda: None)
+    monkeypatch.setattr(task, "place_flexible_field_character",
+                        lambda index: calls.append(index) or True)
+    monkeypatch.setattr(task, "ensure_on_field_not_empty", lambda: True)
+    try:
+        assert task.place_character() is True
+        assert calls == [1, 0]
+    finally:
+        for c in (high, low):
+            Characters.characters.pop(c.name, None)
 
 
 def test_flexible_character_fills_front_slot_first(monkeypatch):

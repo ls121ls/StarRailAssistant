@@ -11,7 +11,7 @@ from loguru import logger
 from SRACore.operators.model import Box
 from SRACore.task import Executable
 from SRACore.util import strutil
-from SRACore.util.errors import ErrorCode, SRAError
+from SRACore.util.errors import ErrorCode, SRAError, ThreadStoppedError
 from tasks.currency_wars.characters import Character, Characters, Positioning
 from tasks.currency_wars.shared_constants import (
     INVEST_CARD_CENTERS as INVEST_CENTERS,
@@ -345,6 +345,11 @@ class CurrencyWars(Executable):
                         break
                     if not self.should_continue_next_round():
                         break
+            except ThreadStoppedError:
+                # 人工停止 / 停止事件置位是协作停止信号，不是任务异常：
+                # 不记 ERROR、不发异常邮件，按「已停止」返回（与最终关卡前停止一致）
+                logger.info("收到停止信号，货币战争任务已停止")
+                return not self._is_stop_requested()
             except Exception as e:
                 logger.error(e)
                 self._notify_exception(e)
@@ -958,7 +963,7 @@ class CurrencyWars(Executable):
             self._mark_progress()
             self.harvest_crystals()
             self.handle_special_event()
-            self.get_in_hand_area(True)  # 更新备战席信息
+            self.get_in_hand_area(True, rebuild=True)  # 更新备战席信息（界面干净，可清掉合成/出售留下的空槽）
             self.handle_characters_updated()
             self.update_max_team_size()
             self.place_character()
@@ -1467,8 +1472,14 @@ class CurrencyWars(Executable):
                 char.is_placed = True
         logger.info(f"当前前台角色：{self.on_field_character}")
 
-    def get_in_hand_area(self, force=False):
-        """获取备战席角色信息"""
+    def get_in_hand_area(self, force=False, rebuild=False):
+        """获取备战席角色信息。
+
+        ``rebuild=True`` 时把 OCR 读不到的槽位写成空位：备战席会在合成升星、出售、
+        对换后合法腾空，若沿用「读不到就保留缓存」会留下幽灵槽位（20261219 日志：
+        3 张火花合成 2 星后，slot2 的旧缓存一直保留，导致人数虚高、重复尝试放置）。
+        调用方在主循环界面干净时传 True；整片读不到时恢复快照，避免弹窗遮挡清空备战席。
+        """
         # 打开武器箱或专家邀请函
         target = self.operator.locate(CWIMG.OPEN)
         while target:
@@ -1477,7 +1488,15 @@ class CurrencyWars(Executable):
             self.operator.sleep(1)
             self.operator.click_point(0.8, 0.25, after_sleep=1)
             target = self.operator.locate(CWIMG.OPEN)
-        self._get_character_in_area(areas=self.in_hand_area, target_character_list=self.in_hand_character, force=force)
+        snapshot = list(self.in_hand_character)
+        self._get_character_in_area(areas=self.in_hand_area, target_character_list=self.in_hand_character,
+                                    force=force, rebuild=rebuild)
+        # 整片读不到时按扫描失败恢复快照（弹窗遮挡）；但若快照里全是已在场的同名副本
+        # （is_placed=True），说明只是最后一张备战席副本合成进场上后被消耗，允许清空。
+        if (rebuild and all(c is None for c in self.in_hand_character)
+                and any(c is not None and not c.is_placed for c in snapshot)):
+            logger.warning("备战席整区未识别到角色，判定为扫描失败，保留上一次结果")
+            self.in_hand_character[:] = snapshot
         logger.info(f"当前备战席角色：{self.in_hand_character}")
 
     def harvest_crystals(self):
@@ -1671,7 +1690,7 @@ class CurrencyWars(Executable):
         free = next((i for i, c in enumerate(self.in_hand_character) if c is None), None)
         if free is not None:
             return free
-        self.get_in_hand_area(True)
+        self.get_in_hand_area(True, rebuild=True)
         return next((i for i, c in enumerate(self.in_hand_character) if c is None), None)
 
     def battle(self) -> bool:
@@ -2674,9 +2693,20 @@ class CurrencyWars(Executable):
                 self.operator.sleep(2)
                 self.handle_special_event()
 
-        # 第三次遍历：前后台通用角色，哪边有非攻略角色就换哪边
+        # 第三次遍历：前后台通用角色，按优先级从高到低处理（高优先级先选目标，
+        # 避免低优先级通用角色先占位又被高优先级通用角色换一遍），
+        # 满员时优先换非攻略角色，其次换优先级更低的通用角色
         logger.info("=== 放置前后台通用角色 ===")
-        for i, character in enumerate(self.in_hand_character):
+        flexible_indices = [
+            i for i, c in enumerate(self.in_hand_character)
+            if c is not None and not c.is_placed
+            and not self._is_name_on_field(c.name)
+            and c.name in self.strategy_flexible_names
+        ]
+        flexible_indices.sort(
+            key=lambda i: (self.in_hand_character[i].priority or 0), reverse=True)
+        for i in flexible_indices:
+            character = self.in_hand_character[i]
             if character is None or character.is_placed:
                 continue
             if self._is_name_on_field(character.name):
@@ -2750,9 +2780,13 @@ class CurrencyWars(Executable):
     def place_flexible_field_character(self, character_in_hand: int) -> bool:
         """放置攻略里的前后台通用角色。
 
-        未满员时按前台、后台的顺序补空位；满员时只在两个区域里找非攻略角色替换，
-        后台优先、优先级低者优先。场上只有攻略角色时不动阵容，避免通用角色把
-        攻略指定的核心挤下去。
+        未满员时按前台、后台的顺序补空位；满员时按以下顺序找替换目标（后台优先、
+        优先级低者优先）：
+
+        1. 非攻略角色（任何优先级，避免通用角色把攻略指定的核心挤下去）；
+        2. 优先级比自己低的攻略通用角色（``on_off_field``，如绯英 91 顶掉灵砂 88），
+           让攻略里通用角色的先后顺序在满员时也生效；
+        3. ``on_field`` / ``off_field`` 专用攻略角色不允许被通用角色替换。
         """
         if not (0 <= character_in_hand < len(self.in_hand_character)):
             logger.error(f"无效的备战席索引：{character_in_hand}（范围：0~{len(self.in_hand_character) - 1}）")
@@ -2779,26 +2813,31 @@ class CurrencyWars(Executable):
                     return False
             # 人数没满却找不到空位（识别与本地状态不同步）：按满员处理
 
-        # 只换非攻略角色，后台优先、优先级低者优先
+        # 可替换目标：非攻略角色，或优先级更低的攻略通用角色
         candidates: list[tuple[int, str, int, Character]] = []
         for area_type, characters in (
                 ('off_field', self.off_field_character),
                 ('on_field', self.on_field_character)):
             for index, existing in enumerate(characters):
-                if existing is None or existing.name in self.strategy_characters:
+                if existing is None or existing.name == character.name:
                     continue
-                if existing.name == character.name:
-                    continue
+                if existing.name in self.strategy_characters:
+                    if existing.name not in self.strategy_flexible_names:
+                        continue  # 攻略专用角色（on_field/off_field）不替换
+                    if (existing.priority is None or character.priority is None
+                            or existing.priority >= character.priority):
+                        continue  # 通用角色只替换优先级更低的通用角色
                 candidates.append((existing.priority or 0, area_type, index, existing))
         if not candidates:
-            logger.info(f"{character.name}无低priority的非攻略角色可替换")
+            logger.info(f"{character.name}无低priority的非攻略角色或通用角色可替换")
             return False
 
         _, area_type, index, existing = min(candidates, key=lambda item: item[0])
         if self.swap_character_between_areas('in_hand', character_in_hand, area_type, index):
             area_name = '后台' if area_type == 'off_field' else '前台'
+            target_kind = "通用角色" if existing.name in self.strategy_flexible_names else "非攻略角色"
             logger.info(
-                f"角色 {character.name} 替换{area_name}索引 {index} 的非攻略角色 {existing.name}")
+                f"角色 {character.name} 替换{area_name}索引 {index} 的{target_kind} {existing.name}")
             if area_type == 'on_field':
                 # 通用角色把前台的人换下来时，被换下的通用角色继续留在场上
                 self._park_flexible_character(existing, character_in_hand)

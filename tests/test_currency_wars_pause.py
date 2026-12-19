@@ -166,3 +166,31 @@ def test_run_stops_and_skips_ending():
     assert result is False  # 交给任务队列按「已停止」处理，不触发失败重试
     assert ended == []  # 没有调用 handle_ending，不会按 esc 退出对局
     assert task.stopped_before_final_stage is True
+
+
+def test_thread_stopped_error_is_treated_as_normal_stop():
+    """人工停止触发的 ThreadStoppedError 不按任务异常处理：不记异常、不发异常邮件、按已停止返回。"""
+    from SRACore.util.errors import ThreadStoppedError
+
+    task = _bare_cw(runtimes=1, isPointRewardsEnabled=False)
+    task._start_health_monitor = lambda: None
+    task._stop_health_monitor = lambda: None
+    task._mark_progress = lambda note="": None
+    task.reset_all_character_states = lambda: None
+    task.operator.stop_event.set()
+
+    notified: list[BaseException] = []
+    ended: list[bool] = []
+    task._notify_exception = lambda error: notified.append(error)
+    task.handle_ending = lambda: ended.append(True)
+
+    def raise_stop():
+        raise ThreadStoppedError("图像识别中断", "线程已停止")
+
+    task.start_game = raise_stop
+
+    result = CurrencyWars.run(task)
+
+    assert result is False  # 停止事件已置位：按「已停止」返回，不触发失败重试
+    assert notified == []  # 不走异常通知（否则会发「货币战争任务异常」邮件）
+    assert ended == []
