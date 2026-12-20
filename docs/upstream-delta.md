@@ -106,6 +106,7 @@ dotnet build SRAFrontend/SRAFrontend.sln -c Debug
 | F32 | 备战席扫描清空合成/出售后的幽灵槽位 | 后端 | `CurrencyWars.py` | 修复类 |
 | F33 | 通用角色按优先级替换更低优先级的通用角色 | 后端 + 数据 | `CurrencyWars.py`、`strategies/*.json` | 行为变更 |
 | F34 | `ThreadStoppedError` 按正常停止处理 | 后端 | `CurrencyWars.py` | 修复类 |
+| F35 | 场上除首位攻略角色外星级达标后不再刷新商店 | 后端 | `CurrencyWars.py` | 优化类 |
 
 ---
 
@@ -925,6 +926,7 @@ if 3 < level < self.min_level:
     第二次刷新白花 2 金币，故收敛为一次
 - 安全边界：
   - 每次刷新前检查 `coins >= 2`，不足则不刷新，避免透支
+  - 场上除首位攻略角色外均已达到目标星级时跳过刷新（F35，`skip_refresh`）
   - 备战席满（`scan_characters_in_store()` 返回 `None`）立即结束购物
   - 本轮多次操作后 `coins = None`，下一轮重新 OCR 金币，不靠本地扣减累加误差
 - 达到 `min_level` 后回到上游原有的「买人 → 刷新一次 → 必要时追加升级」逻辑，不受影响
@@ -1139,6 +1141,34 @@ if 3 < level < self.min_level:
 
 ---
 
+### F35 场上除首位攻略角色外星级达标后不再刷新商店
+
+**问题**（20261220 日志）：2-5 之后场上 6 人里除首位攻略角色银狼LV.999（目标 3 星）外，
+花火、绯英、火花、爻光、真珠、星期日都已达到 2 星目标，但 2-6 / 2-7 / 3-1 / 3-2 的购物
+循环仍反复按 `d` 刷新商店（每次 2 金币，2-6 与 3-1 各刷 2 次、2-7 与 3-2 各刷 3 次），
+每次都买不到任何角色，白花刷新费用并拖慢流程。
+
+**实现**
+
+| 位置 | 行为 |
+|---|---|
+| `load_strategy()` | 记录 `strategy_first_character` = `on_field` 第一项（银狼LV.999）；`on_field` 为空时回退到 `strategy_characters` 第一项；`unload_strategy()` 清空 |
+| `_strategy_stars_ready_except_first()` | 取 `on_field_character + off_field_character` 中属于 `strategy_characters` 且不是首位攻略角色的角色；要求至少存在 1 个（避免开局只有主 C / 只有非攻略角色时误判），且全部 `stars >= strategy_characters[name]` |
+| `shopping()` | `skip_refresh = (not spend_all) and _strategy_stars_ready_except_first()`；为 True 时两处 `press_key('d')` 都跳过：① 纯冲级分支升级后不再刷新；② 普通分支只扫描购买、按 `f` 升级，不刷新（`level >= mid_level` 或本轮已购买后直接结束循环）。仍保留当前商店的购买与升级，`spend_all=True`（3-7 前花光金币）不受影响 |
+
+**注意**
+
+- 首位攻略角色（`on_field` 第一项）的目标星级通常很高（如 3 星主 C），不参与判断，
+  否则其它角色全部达标后条件永远不成立。
+- 星级来自 `refresh_character()` 每 2 轮的扫描缓存，刚买出 2 星的那一轮缓存可能还是旧星级，
+  下一次刷新后条件即生效；不额外读取备战席星级。
+- 不刷新只跳过 `d`，不跳过 `f`（买经验升级到 `mid_level`）与购买；合并上游时不要顺手把
+  升级一起删掉，否则永远到不了 8 级（4 费卡）。
+
+**对应测试**：`tests/test_currency_wars_shopping_star_ready.py`
+
+---
+
 ## 4. 文件级索引
 
 ### 4.1 本地新增（上游没有）
@@ -1193,6 +1223,7 @@ tests/test_currency_wars_pause.py
 tests/test_currency_wars_reroll_rounds.py
 tests/test_currency_wars_same_name_guard.py
 tests/test_currency_wars_sell_non_strategy.py
+tests/test_currency_wars_shopping_star_ready.py
 tests/test_cw_shopping_ocr.py
 tests/test_cw_shopping_rush_level.py
 ```
@@ -1201,7 +1232,7 @@ tests/test_cw_shopping_rush_level.py
 
 | 文件 | 差异主题 |
 |---|---|
-| `tasks/currency_wars/CurrencyWars.py` | F01/F03/F04/F05/F06/F07/F08/F09/F10/F11/F12/F27/F28/F29/F30/F31/F32/F33/F34 |
+| `tasks/currency_wars/CurrencyWars.py` | F01/F03/F04/F05/F06/F07/F08/F09/F10/F11/F12/F27/F28/F29/F30/F31/F32/F33/F34/F35 |
 | `tasks/currency_wars/RerollStart.py` | F01/F02/F03/F05 |
 | `tasks/CosmicStrifeTask.py` | F01/F13 |
 | `tasks/StartGameTask.py` | F17（游戏路径回退） |
@@ -1277,10 +1308,11 @@ tasks/currency_wars/strategies/template3.json
   tests/test_currency_wars_character_cache.py \
   tests/test_currency_wars_flexible_field.py \
   tests/test_currency_wars_sell_non_strategy.py \
+  tests/test_currency_wars_shopping_star_ready.py \
   tests/test_currency_wars_non_strategy_placement.py \
   tests/test_currency_wars_same_name_guard.py \
   tests/test_browser_login_session.py -q
-# 期望：166 passed
+# 期望：175 passed
 ```
 
 **全量（约 50 秒）**
@@ -1288,7 +1320,7 @@ tasks/currency_wars/strategies/template3.json
 ```bash
 .venv/Scripts/python.exe -m pytest tests/ -q \
   --deselect tests/test_russian_localization.py::test_trailblaze_power_level_names_follow_interface_language
-# 期望：331 passed, 2 skipped, 1 deselected
+# 期望：340 passed, 2 skipped, 1 deselected
 # （deselect 的是上游俄语关卡名数据缺口 test_trailblaze_power_level_names_follow_interface_language，
 #   不 deselect 时表现为 1 failed，与本地功能无关）
 ```
