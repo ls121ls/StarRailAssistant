@@ -43,6 +43,7 @@ class _Operator:
 
 class _ShoppingStub:
     shopping = CurrencyWars.shopping
+    _strategy_stars_ready_except_first = CurrencyWars._strategy_stars_ready_except_first
     handle_special_event = lambda self: None  # noqa: E731
 
     def __init__(self, *, ocr_result, coins, levels, is_overclock=True, min_coins=0):
@@ -50,6 +51,9 @@ class _ShoppingStub:
         self.store_area = [(0.25, 0.18), (0.40, 0.18), (0.55, 0.18),
                            (0.68, 0.18), (0.80, 0.18)]
         self.strategy_characters = {"那刻夏": 3}
+        self.strategy_first_character = None
+        self.on_field_character = []
+        self.off_field_character = []
         self.skip_shop_refresh = False
         self.is_overclock = is_overclock
         self.min_coins = min_coins

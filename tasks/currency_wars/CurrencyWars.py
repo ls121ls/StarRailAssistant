@@ -295,6 +295,7 @@ class CurrencyWars(Executable):
         self.mid_level = 7  # 商店等级
         self.strategy_characters: dict[str, int] = dict()  # 在攻略中的角色及其预期星级
         self.strategy_flexible_names: set[str] = set()  # 攻略中前后台均可、优先替换非攻略角色的角色
+        self.strategy_first_character: str | None = None  # 攻略 on_field 第一位（通常是主 C，目标星级不参与购物刷新判断）
         self._last_rebuild_plane: int | None = None  # 上次重建出场角色缓存时所在的位面（None=本局尚未重建）
         self.strategy_code = ""  # 当前使用的攻略代码
         self.strategy_special_events: dict[str, str] = dict()  # 攻略中的特殊事件处理
@@ -2319,6 +2320,23 @@ class CurrencyWars(Executable):
         return self._handle_selection_event((0.24, 0.30, 0.86, 0.38),
                                             self.strategy_special_events.get("机心巧匠", ""))
 
+    def _strategy_stars_ready_except_first(self) -> bool:
+        """场上攻略角色（除首位攻略角色外）是否都已达到攻略目标星级。
+
+        首位攻略角色（``on_field`` 第一项，通常是 3 星主 C）不参与判断：它的目标
+        往往长期达不到，不能因此让其他角色全部达标后仍持续刷新商店。场上没有
+        其他攻略角色时返回 False，避免开局空场误判。
+        """
+        first = getattr(self, "strategy_first_character", None)
+        others = [
+            c for c in (list(getattr(self, "on_field_character", ()))
+                        + list(getattr(self, "off_field_character", ())))
+            if c is not None and c.name in self.strategy_characters and c.name != first
+        ]
+        if not others:
+            return False
+        return all(c.stars >= self.strategy_characters[c.name] for c in others)
+
     def shopping(self, spend_all: bool = False):
         """购物流程。
 
@@ -2326,6 +2344,11 @@ class CurrencyWars(Executable):
         """
         if spend_all:
             logger.info("最终关卡前停止任务已开启：本阶段不保留金币，尽量把金币花完")
+        # 场上除首位攻略角色外都已达到目标星级时，不再花钱刷新商店：
+        # 继续刷新只是为了追首位攻略角色（如 3 星主 C），性价比低；仍保留购买与升级。
+        skip_refresh = (not spend_all) and self._strategy_stars_ready_except_first()
+        if skip_refresh:
+            logger.info("场上除首位攻略角色外均已达到目标星级，本次购物不再刷新商店")
         # 商店名称与价格的识别区域，槽位换算也依赖这两个边界
         scan_region = (0.19, 0.26, 0.88, 0.31)
 
@@ -2448,7 +2471,7 @@ class CurrencyWars(Executable):
                 else:
                     if cs:
                         coins -= purchase_target_character(cs, coins)
-                    if coins >= 2:  # 刷新一次需 2 金币，不足则不刷新，避免透支
+                    if coins >= 2 and not skip_refresh:  # 刷新一次需 2 金币，不足或无需刷新时不刷新
                         self.operator.press_key('d')
                         self.operator.sleep(0.5)
                         coins -= 2
@@ -2474,6 +2497,16 @@ class CurrencyWars(Executable):
                 spent = purchase_target_character(cs, coins)
                 purchased = spent > 0
                 coins -= spent  # 用角色费用扣减，避免为一次购买重新识别金币
+
+            if skip_refresh:
+                # 不刷新商店：同一家店再扫也没有新角色，只保留升级（金币会变，继续循环）
+                if level < self.mid_level and not purchased:
+                    logger.info(f"等级{level}<中级等级{self.mid_level}且未购买角色，执行升级操作")
+                    self.operator.press_key('f')
+                    self.operator.sleep(0.5)
+                    coins = None
+                    continue
+                break
 
             # 执行刷新（仅当预判后金币足够时才会走到这里）
             self.operator.press_key('d')
@@ -2587,11 +2620,14 @@ class CurrencyWars(Executable):
         # 被卡芙卡(98)换下后再也换不回前台（见 docs/upstream-delta.md F28）。
         priority = 99
         on_field_names: set[str] = set()
+        self.strategy_first_character = None
         for cn in strategy_on_field.keys():
             c = Characters.get_character(cn)
             if c is None:
                 logger.warning(f"攻略角色不存在，跳过：{cn}")
                 continue
+            if self.strategy_first_character is None:
+                self.strategy_first_character = c.name
             c.priority = priority  # 攻略角色优先级高于非攻略角色（非攻略角色 priority = 费用）
             priority -= 1
             c.position = Positioning.OnField
@@ -2620,6 +2656,8 @@ class CurrencyWars(Executable):
             self.strategy_flexible_names.add(c.name)
             # 同时在 on_field/off_field 里出现时保留那边写好的目标星级
             self.strategy_characters.setdefault(c.name, strategy_flex_field[cn])
+        if self.strategy_first_character is None and self.strategy_characters:
+            self.strategy_first_character = next(iter(self.strategy_characters))
         # 兼容旧配置: 1 -> 1星，3 -> 2星，9 -> 3星
         for sc in self.strategy_characters.keys():
             if 3 < self.strategy_characters[sc] < 9:
@@ -2637,6 +2675,7 @@ class CurrencyWars(Executable):
         self.mid_level = 7
         self.strategy_characters.clear()
         self.strategy_flexible_names.clear()
+        self.strategy_first_character = None
         self.strategy_code = ""
         self.recommend_invest_strategies = ()
         self.recommend_environments = ()
